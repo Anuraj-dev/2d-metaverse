@@ -45,7 +45,7 @@ async function authFailure(response: Response): Promise<AuthFailureResponse | nu
   }
 }
 
-function failureMessage(failure: AuthFailureResponse | null): string {
+function failureMessage(failure: AuthFailureResponse | null, username: string): string {
   switch (failure?.error) {
     case "validation":
       if (!("field" in failure)) return "Check the username and password requirements, then try again.";
@@ -61,7 +61,9 @@ function failureMessage(failure: AuthFailureResponse | null): string {
     case "username-taken":
       return "That username is taken. Try signing in instead.";
     case "invalid-credentials":
-      return "Sign in failed. Check your username and password.";
+      return "Wrong password. Try again.";
+    case "account-not-found":
+      return `No account named ${username}. Sign up first.`;
     case "rate-limited":
       return `Too many attempts. Try again in ${failure.retryAfterSeconds} seconds.`;
     case "server-error":
@@ -73,13 +75,18 @@ function failureMessage(failure: AuthFailureResponse | null): string {
   }
 }
 
+/** Auth outcomes the UI acts on beyond showing the message. */
+export type AuthErrorCode = "account-not-found";
+
 export class AuthError extends Error {
   readonly field: "username" | "password" | undefined;
+  readonly code: AuthErrorCode | undefined;
 
-  constructor(message: string, field?: "username" | "password") {
+  constructor(message: string, field?: "username" | "password", code?: AuthErrorCode) {
     super(message);
     this.name = "AuthError";
     this.field = field;
+    this.code = code;
   }
 }
 
@@ -92,7 +99,7 @@ export async function signUp(username: string, password: string): Promise<void> 
     const field = failure?.error === "username-taken"
       ? "username"
       : failure?.error === "validation" && "field" in failure ? failure.field : undefined;
-    throw new AuthError(failureMessage(failure), field);
+    throw new AuthError(failureMessage(failure, username), field);
   }
 }
 
@@ -102,8 +109,14 @@ export async function signIn(username: string, password: string): Promise<string
   if (!res.ok) {
     reportAuthTransport({ kind: "http", status: res.status });
     const failure = await authFailure(res);
-    const field = failure?.error === "validation" && "field" in failure ? failure.field : undefined;
-    throw new AuthError(failureMessage(failure), field);
+    if (failure?.error === "account-not-found") {
+      throw new AuthError(failureMessage(failure, username), undefined, "account-not-found");
+    }
+    // An existing account with the wrong password: point at the password field.
+    const field = failure?.error === "invalid-credentials"
+      ? "password"
+      : failure?.error === "validation" && "field" in failure ? failure.field : undefined;
+    throw new AuthError(failureMessage(failure, username), field);
   }
   const { token } = (await res.json()) as AuthTokenResponse;
   return token;

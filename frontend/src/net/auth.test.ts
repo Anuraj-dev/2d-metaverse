@@ -66,9 +66,23 @@ describe("auth", () => {
     });
   });
 
-  it("signIn surfaces a friendly error on bad credentials", async () => {
+  it("signIn flags a wrong password on the password field", async () => {
     fetchMock.mockReturnValue(fail(401, { error: "invalid-credentials" }));
-    await expect(signIn("x", "y")).rejects.toThrow(/check your username/i);
+    await expect(signIn("x", "y")).rejects.toMatchObject({
+      field: "password",
+      code: undefined,
+      message: expect.stringMatching(/wrong password/i),
+    });
+  });
+
+  it("signIn tells an unknown account to sign up first", async () => {
+    fetchMock.mockReturnValue(fail(404, { error: "account-not-found" }));
+    await expect(signIn("ghost", "password1")).rejects.toMatchObject({
+      code: "account-not-found",
+      field: undefined,
+      message: "No account named ghost. Sign up first.",
+    });
+    expect(reportAuthTransport).not.toHaveBeenCalled();
   });
 
   it("signUp flags a taken username", async () => {

@@ -28,6 +28,8 @@ export default function Landing({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Username a sign-in found no account for — offers a one-click switch to Sign up. */
+  const [missingAccount, setMissingAccount] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{ username: string | null; password: string | null }>({
     username: null,
     password: null,
@@ -45,6 +47,7 @@ export default function Landing({
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setError(null);
+    setMissingAccount(null);
     setFieldErrors({ username: null, password: null });
     const u = username.trim().toLowerCase();
     localStorage.setItem("avatar", avatar);
@@ -77,13 +80,31 @@ export default function Landing({
       localStorage.setItem("displayName", u);
       onEntered();
     } catch (err) {
-      if (err instanceof AuthError && err.field) {
+      if (err instanceof AuthError && err.code === "account-not-found") {
+        setMissingAccount(u);
+        setError(err.message);
+      }
+      else if (err instanceof AuthError && err.field) {
         setFieldErrors({ username: err.field === "username" ? err.message : null, password: err.field === "password" ? err.message : null });
       }
       else setError(err instanceof Error ? err.message : "Could not connect.");
     } finally {
       setBusy(false);
     }
+  };
+
+  const switchMode = (next: Mode) => {
+    setMode(next);
+    setError(null);
+    setMissingAccount(null);
+    setFieldErrors({ username: null, password: null });
+  };
+
+  /** Keep the typed username (and password) so "Create account" is one click away. */
+  const signUpInstead = (name: string) => {
+    switchMode("signup");
+    setUsername(name);
+    userInputRef.current?.focus();
   };
 
   const cta = busy
@@ -138,11 +159,7 @@ export default function Landing({
                 type="button"
                 className={mode === "signin" ? "active" : ""}
                 disabled={busy}
-                onClick={() => {
-                  setMode("signin");
-                  setError(null);
-                  setFieldErrors({ username: null, password: null });
-                }}
+                onClick={() => switchMode("signin")}
               >
                 Sign in
               </button>
@@ -150,11 +167,7 @@ export default function Landing({
                 type="button"
                 className={mode === "signup" ? "active" : ""}
                 disabled={busy}
-                onClick={() => {
-                  setMode("signup");
-                  setError(null);
-                  setFieldErrors({ username: null, password: null });
-                }}
+                onClick={() => switchMode("signup")}
               >
                 Sign up
               </button>
@@ -171,6 +184,7 @@ export default function Landing({
               value={username}
               onChange={(e) => {
                 setUsername(e.target.value);
+                setMissingAccount(null);
                 setFieldErrors((current) => ({ ...current, username: null }));
               }}
               placeholder="your name"
@@ -227,7 +241,19 @@ export default function Landing({
           </div>
 
           {(error || notice) && (
-            <div className="console-error" role="alert">{error ?? notice}</div>
+            <div className="console-error" role="alert">
+              {error ?? notice}
+              {missingAccount && (
+                <button
+                  type="button"
+                  className="console-error-action"
+                  disabled={busy}
+                  onClick={() => signUpInstead(missingAccount)}
+                >
+                  Sign up as {missingAccount}
+                </button>
+              )}
+            </div>
           )}
 
           <button type="submit" className="console-submit" disabled={busy}>

@@ -402,6 +402,21 @@ html, body, #root {
   font-weight: 600;
   color: #b5371f;
 }
+.console-error-action {
+  display: block;
+  margin-top: 8px;
+  padding: 6px 12px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--hv-leaf-deep);
+  font-family: var(--font-app);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.console-error-action:hover { background: rgba(35, 51, 28, 0.07); }
+.console-error-action:focus-visible { outline: 2px solid var(--hv-leaf-deep); outline-offset: 2px; }
 .console-submit {
   display: flex;
   align-items: center;
