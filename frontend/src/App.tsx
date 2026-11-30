@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, lazy, Suspense } from "react";
-import { AnimatePresence, MotionConfig } from "motion/react";
+import { MotionConfig } from "motion/react";
 import { TriangleAlert } from "lucide-react";
 import Minimap from "./ui/Minimap";
 import ControlBar from "./ui/ControlBar";
@@ -115,15 +115,14 @@ const MEETING_EVENTS = [
 ] as const;
 
 interface PortalState {
-  backdrop: string | null;
+  /** Phase A's peak frame (a canvas copy, never re-encoded), once it landed. */
+  backdrop: HTMLCanvasElement | null;
   revealed: boolean;
   seat: { sx: number; sy: number } | null;
-  /** Every visible player's screen position at portal start (tile fly-in). */
-  origins: Record<string, { sx: number; sy: number }>;
   /**
    * Portal attempt id: fresh per portal-in. It keys the overlay so a re-entry
-   * during the previous overlay's exit animation mounts a NEW overlay (its
-   * mount-only charge timer runs again) and binds its Phase B callback.
+   * always mounts a NEW overlay (its mount-only charge timer runs again) and
+   * binds its Phase B callback — never a stale one from the previous attempt.
    */
   attempt: number;
 }
@@ -451,7 +450,6 @@ export default function App() {
     let meetingState: MeetingUiState = MEETING_NONE;
     let handoff: HandoffState = HANDOFF_IDLE;
     let lastSelfScreen: { sx: number; sy: number } | null = null;
-    let lastScreens: Record<string, { sx: number; sy: number }> = {};
     // Settles the in-flight Phase A wait (see armPortalEnter below). Non-null
     // exactly while Phaser's cinematic is pending its media-queue op; called on
     // Phase A completion, on cancellation (portal-out) and on unmount, so the
@@ -465,14 +463,11 @@ export default function App() {
     let portalAttempt = 0;
     const offMeetingPositions = bus.on(
       "positions",
-      (p: { players: { id?: string; self: boolean; sx?: number; sy?: number }[] }) => {
-        const screens: Record<string, { sx: number; sy: number }> = {};
+      (p: { players: { self: boolean; sx?: number; sy?: number }[] }) => {
         for (const player of p.players) {
           if (typeof player.sx !== "number" || typeof player.sy !== "number") continue;
           if (player.self) lastSelfScreen = { sx: player.sx, sy: player.sy };
-          if (player.id) screens[player.id] = { sx: player.sx, sy: player.sy };
         }
-        lastScreens = screens;
       },
     );
     const reveal = () => {
@@ -493,7 +488,6 @@ export default function App() {
         backdrop: null,
         revealed: false,
         seat: lastSelfScreen,
-        origins: lastScreens,
         attempt: portalAttempt,
       });
       transition(
@@ -523,13 +517,15 @@ export default function App() {
       }
       if (d.reveal) reveal();
       if (d.exit) {
+        // Instant leave: the overlay unmounts in this same commit and the world
+        // wakes NOW. portal-exit is deliberately NOT queued on the media
+        // sequencer — it used to wait behind the server round trip and the
+        // LiveKit disconnect. Safe out of order: the scene's portal-generation
+        // guard makes an abandoned cinematic's late callbacks inert, and a
+        // not-yet-started enter op sees `phaseACanceled` (settled above).
         setPortal(null);
         bus.emit("meeting-grid-hidden");
-        // The scene's portal-generation guard makes any abandoned cinematic's
-        // callbacks inert; the exit op wakes the render loop.
-        transition(async () => {
-          bus.emit("portal-exit");
-        });
+        bus.emit("portal-exit");
       }
     };
     // A late burst from an overlay of an earlier attempt (still dissolving out)
@@ -537,10 +533,15 @@ export default function App() {
     burstCovered.current = (attempt) => {
       if (attempt === portalAttempt) applyHandoff("b-ready");
     };
-    const offPhaseADone = bus.on("portal-phase-a-done", (p: { image: string | null }) => {
+    const offPhaseADone = bus.on("portal-phase-a-done", (p: { image: HTMLCanvasElement | null }) => {
       setPortal((prev) => (prev ? { ...prev, backdrop: p.image } : prev));
       applyHandoff("a-done");
     });
+    // Our own stand (the meeting's Leave, or the seat key) is a LOCAL
+    // portal-out: leave on this frame instead of waiting for the server's
+    // participant-left echo, which then lands on an idle handoff and is inert.
+    // A stand outside a meeting (countdown, plain seat) is inert on idle too.
+    const offLocalLeave = bus.on("stood", () => applyHandoff("portal-out"));
     const applyMeetingEvent = (event: MeetingUiEvent) => {
       // Mirror onto the bus first: HUD/e2e observability regardless of outcome.
       bus.emit(event.type, event.payload);
@@ -569,6 +570,7 @@ export default function App() {
       offOffAir();
       offMeetingPositions();
       offPhaseADone();
+      offLocalLeave();
       offMeetingEvents.forEach((off) => off());
       // Never let teardown wait on an abandoned cinematic (releases the held
       // Phase A op via the machine's `settle`).
@@ -584,7 +586,7 @@ export default function App() {
   }, [entered]);
 
   // Warm the meeting chunk while seated / counting down, so the portal's
-  // pixel wipe starts on the first frame instead of after a network fetch.
+  // portal ring starts on the first frame instead of after a network fetch.
   useEffect(() => {
     if (meeting.status === "countdown") void loadMeetingOverlay();
   }, [meeting.status]);
@@ -719,24 +721,21 @@ export default function App() {
             </Suspense>
           );
         })()}
-        {/* AnimatePresence lets the meeting surface dissolve out over the
-            waking world (the overlay root owns the exit animation). */}
-        <AnimatePresence>
-          {portal && meeting.status === "in-meeting" && (
-            <Suspense key={`meeting-${portal.attempt}`} fallback={null}>
-              <MeetingOverlay
-                backdrop={portal.backdrop}
-                revealed={portal.revealed}
-                roomId={meeting.roomId}
-                participants={meeting.participants}
-                selfId={selfId}
-                seat={portal.seat}
-                origins={portal.origins}
-                onBurstCovered={() => burstCovered.current(portal.attempt)}
-              />
-            </Suspense>
-          )}
-        </AnimatePresence>
+        {/* No exit animation: Leave unmounts the overlay on the same frame and
+            the world (already awake) takes over — the leave is instant. */}
+        {portal && meeting.status === "in-meeting" && (
+          <Suspense key={`meeting-${portal.attempt}`} fallback={null}>
+            <MeetingOverlay
+              backdrop={portal.backdrop}
+              revealed={portal.revealed}
+              roomId={meeting.roomId}
+              participants={meeting.participants}
+              selfId={selfId}
+              seat={portal.seat}
+              onBurstCovered={() => burstCovered.current(portal.attempt)}
+            />
+          </Suspense>
+        )}
         {!arcade && (
           <div
             className={`presence presence-${connStatus}${isLive(connStatus) ? "" : " pending"}`}
