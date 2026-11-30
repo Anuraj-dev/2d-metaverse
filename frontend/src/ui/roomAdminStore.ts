@@ -71,7 +71,11 @@ function attach(): () => void {
     net.on("knock-pending", (p: { roomId: string; knocks: Requester[] }) => {
       if (p.roomId !== snapshot.roomId) return;
       // A newly-arrived knocker rings the admin's incoming-knock cue.
-      if (p.knocks.length > snapshot.pending.length) bus.emit("knock-received");
+      if (p.knocks.length > snapshot.pending.length) {
+        const known = new Set(snapshot.pending.map((k) => k.id));
+        const newest = p.knocks.find((k) => !known.has(k.id));
+        bus.emit("knock-received", { roomId: p.roomId, name: newest?.name ?? null });
+      }
       set({ pending: p.knocks });
     }),
   ];

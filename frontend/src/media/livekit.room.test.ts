@@ -41,6 +41,9 @@ vi.mock("livekit-client", () => ({
     ParticipantDisconnected: "participantDisconnected",
     LocalTrackUnpublished: "localTrackUnpublished",
     ActiveSpeakersChanged: "activeSpeakersChanged",
+    Reconnecting: "reconnecting",
+    Reconnected: "reconnected",
+    Disconnected: "disconnected",
   },
   Track: {
     Kind: { Audio: "audio", Video: "video" },
@@ -204,5 +207,48 @@ describe("RoomVideo screen-share audio", () => {
     expect(share.el.volume).toBe(0);
     localModeration.toggleMute("p1");
     expect(mic.el.volume).toBe(1);
+  });
+});
+
+describe("RoomVideo media status (meeting bar)", () => {
+  it("goes connecting → connected on a good join, and back to idle on leave", async () => {
+    const seen: string[] = [];
+    const off = roomVideo.onStatusChanged(() => seen.push(roomVideo.getStatus()));
+    await roomVideo.join("1");
+    expect(roomVideo.getStatus()).toBe("connected");
+    await roomVideo.leave();
+    off();
+    expect(seen).toEqual(["connecting", "connected", "idle"]);
+  });
+
+  it("reports reconnecting while LiveKit recovers, and connected again after", async () => {
+    await roomVideo.join("1");
+    lk.handlers.get("reconnecting")?.();
+    expect(roomVideo.getStatus()).toBe("reconnecting");
+    lk.handlers.get("reconnected")?.();
+    expect(roomVideo.getStatus()).toBe("connected");
+  });
+
+  it("an unexpected drop is 'failed'; our own leave is not", async () => {
+    await roomVideo.join("1");
+    lk.handlers.get("disconnected")?.();
+    expect(roomVideo.getStatus()).toBe("failed");
+    await roomVideo.leave();
+    expect(roomVideo.getStatus()).toBe("idle");
+    // A leave whose disconnect emits Disconnected synchronously stays idle.
+    await roomVideo.join("1");
+    lk.disconnect.mockImplementationOnce(async () => lk.handlers.get("disconnected")?.());
+    await roomVideo.leave();
+    expect(roomVideo.getStatus()).toBe("idle");
+  });
+
+  it("a failed connect is 'failed', and retry reconnects to the same room", async () => {
+    lk.connect.mockRejectedValueOnce(new Error("no route"));
+    await roomVideo.join("7");
+    expect(roomVideo.getStatus()).toBe("failed");
+    expect(roomVideo.lkRoom).toBeNull();
+    await roomVideo.retry();
+    expect(roomVideo.getStatus()).toBe("connected");
+    expect(roomVideo.lkRoom).not.toBeNull();
   });
 });

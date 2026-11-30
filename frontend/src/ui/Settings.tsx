@@ -1,5 +1,5 @@
 import { useEffect, useState, lazy, Suspense } from "react";
-import { Bell, CircleHelp, Maximize, SlidersHorizontal, ShieldCheck } from "lucide-react";
+import { Bell, CircleHelp, Headphones, Maximize, SlidersHorizontal, ShieldCheck } from "lucide-react";
 import { bus } from "../game/eventBus";
 import {
   getSettings,
@@ -190,6 +190,14 @@ export default function Settings() {
             </select>
           </label>
           <div className="set-actions">
+            <button
+              onClick={() => {
+                setOpen(false);
+                bus.emit("open-device-check");
+              }}
+            >
+              <Headphones size={14} aria-hidden="true" /> Mic, camera &amp; speaker
+            </button>
             <button
               onClick={() => {
                 setOpen(false);

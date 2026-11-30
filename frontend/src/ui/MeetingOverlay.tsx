@@ -23,7 +23,10 @@ import {
   type MotionValue,
 } from "motion/react";
 import {
+  AlertTriangle,
   DoorOpen,
+  Loader2,
+  RotateCw,
   Hand,
   LayoutGrid,
   LogOut,
@@ -85,6 +88,8 @@ import { useReducedMotion } from "./reducedMotionBridge";
 import ReactionIcon from "./ReactionIcon";
 import { REACTIONS, REACTION_META } from "./reactionMeta";
 import { useSpeakingIds } from "./useSpeakingIds";
+import { roomVideo } from "../media/livekit";
+import { meetingMediaBadge } from "../media/mediaStatus";
 
 /** Which side panel tab is open (null = closed, grid takes the full width). */
 type SidePanel = "chat" | "people" | null;
@@ -478,6 +483,15 @@ export default function MeetingOverlay({
     setReactOpen(false);
   };
 
+  // Media connection health of the meeting room (audio/video), from the transport.
+  const mediaStatus = useSyncExternalStore(roomVideo.onStatusChanged, roomVideo.getStatus, () => "idle" as const);
+  const mediaBadge = meetingMediaBadge(mediaStatus);
+  const [retrying, setRetrying] = useState(false);
+  const retryMedia = () => {
+    setRetrying(true);
+    void roomVideo.retry().finally(() => setRetrying(false));
+  };
+
   // Who is talking (muted/blocked filtered out for this viewer).
   const speaking = useSpeakingIds();
   const nameOf = new Map(participants.map((p) => [p.id, p.id === selfId ? "You" : p.name]));
@@ -788,6 +802,21 @@ export default function MeetingOverlay({
                   </span>
                 ))}
               </div>
+              {mediaBadge && (
+                <div className={`meeting-media-banner tone-${mediaBadge.tone}`} role="status" data-testid="meeting-media-status">
+                  {mediaBadge.tone === "error" ? (
+                    <AlertTriangle size={15} aria-hidden="true" />
+                  ) : (
+                    <Loader2 size={15} className="spin" aria-hidden="true" />
+                  )}
+                  <span>{mediaBadge.text}</span>
+                  {mediaBadge.retry && (
+                    <button type="button" onClick={retryMedia} disabled={retrying}>
+                      <RotateCw size={13} aria-hidden="true" /> {retrying ? "Retrying…" : "Retry"}
+                    </button>
+                  )}
+                </div>
+              )}
               {participants.length <= 1 && (
                 <div className="meeting-solo" role="status">
                   <strong>You're the only one here</strong>

@@ -146,6 +146,7 @@ into the modules).
 | `game/audioZones.ts` | room rects → audio zones; (my zone, their zone, distance) → volume |
 | `game/interactables.ts` | Tiled objects → interactable defs + hit test |
 | `game/meetingUi.ts` | server meeting-lifecycle events → client meeting state + portal-in/out actions |
+| `game/tabAttention.ts` | hidden-tab alert backlog → tab title (most urgent first) + which kinds notify |
 | `game/meetingReadiness.ts` | who a seated room is waiting for (explains the server's all-seated rule) |
 | `game/portalReveal.ts` | portal geometry/timing: cover radius, origin clamp, charge/open/close durations, sparks |
 | `game/doorPlate.ts` | live door plate content (number, occupancy, knock/open/full/meeting) + placement |
@@ -580,6 +581,22 @@ motion subtree stops applying style updates. Sounds are the established
 cues: `portal_in` on portal-enter, `meeting_join` as the portal opens,
 `portal_out` + `meeting_leave` on the way out. Reduced motion: no ring, the
 portal is simply open/closed. The meeting chunk is preloaded on sit/countdown.
+
+**Devices, media health, tab alerts.** `media/devicePrefs.ts` (leaf, localStorage)
+holds the chosen mic/camera/speaker; `livekit.ts` builds every Room with those ids
+(`roomOptions`) and pushes later changes into live rooms via `switchActiveDevice`.
+`ui/DeviceCheck.tsx` (lazy, opened through `ui/DeviceCheckHost` on the
+`open-device-check` bus event from Settings or the meeting countdown) lists
+devices (pure `media/deviceChoice.ts`), shows a live mic level, an opt-in camera
+preview and a speaker test; it never prompts for permission on its own. The
+countdown card doubles as a pre-join check (mic/camera toggles). `RoomVideo`
+reports `idle → connecting → connected / reconnecting / failed` with `retry()`;
+the meeting shows it via the pure `media/mediaStatus.meetingMediaBadge`
+(nothing when healthy, Retry when it gave up). Background-tab alerts have one
+owner, `ui/tabAttention.ts` (pure title/priority rules in
+`game/tabAttention.ts`): chat, whispers, knocks on your room, raised hands and
+your meeting starting share one counter and the most urgent wins the tab
+title; desktop notifications only with permission granted in Settings.
 
 **"Why hasn't it started?"** (`ui/MeetingReadiness.tsx` + pure
 `game/meetingReadiness.ts`): while you're seated with no meeting running, the

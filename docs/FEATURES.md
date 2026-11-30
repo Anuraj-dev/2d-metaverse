@@ -154,6 +154,14 @@ starting, a card tells you who is still standing ("waiting for Diego to sit"). P
 are still at the door no longer block a meeting. Every room door has a live plate (room number, seats,
 and whether it's empty, knock-to-enter, open, full or in a meeting), and the campus map numbers each room.
 
+**Devices and reliability:** Settings → "Mic, camera & speaker" lets you pick each device (remembered on
+this computer, applied instantly even mid-meeting), see your mic level, preview your camera and play a
+test sound. The "Meeting starting" card shows whether your mic and camera are on, with one-tap toggles. In
+a meeting, a banner says when audio/video is connecting or reconnecting, and offers Retry if it gave up
+(chat, hands and reactions keep working). While you're on another tab, knocks on your room, raised hands,
+your meeting starting, whispers and chat show in the tab title (most urgent first) and, if you allowed
+desktop alerts, as notifications.
+
 **Status & caveats:** Live. All start/join/leave/end rules live in exactly one pure state machine,
 `backend/src/meeting.ts` (exhaustively tested in `backend/test/meeting.test.ts`) — never re-derived in
 socket handlers or frontend. `backend/src/meeting-manager.ts` is the side-effect shell (countdown timers,

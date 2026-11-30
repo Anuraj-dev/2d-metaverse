@@ -15,6 +15,8 @@ import RoomToast from "./ui/RoomToast";
 import Landing from "./ui/Landing";
 import MeetingCountdown from "./ui/MeetingCountdown";
 import MeetingReadiness from "./ui/MeetingReadiness";
+import DeviceCheckHost from "./ui/DeviceCheckHost";
+import AttentionBridge from "./ui/AttentionBridge";
 import { ARCADE_GAMES, SERVER_EVENTS, type ArcadeGame, type BoardUpdatePayload } from "@metaverse/shared";
 import { USE_MOCK } from "./net/auth";
 import { MISCONFIGURED } from "./net/config";
@@ -647,6 +649,8 @@ export default function App() {
         </Suspense>
         <ChatBox />
         <ChatToast />
+        <DeviceCheckHost />
+        <AttentionBridge />
         {arcade && (
           <Suspense fallback={null}>
             <ArcadeOverlay

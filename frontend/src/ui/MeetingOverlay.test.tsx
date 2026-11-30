@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { SERVER_EVENTS, type ChatCooldownPayload, type MeetingChatMessage } from "@metaverse/shared";
 import { bus } from "../game/eventBus";
 import { speakingState } from "../media/speakingState";
+import { roomVideo } from "../media/livekit";
 
 vi.mock("./MeetingGrid", () => ({
   default: (props: { participants: { id: string }[] }) => (
@@ -324,6 +325,28 @@ describe("MeetingOverlay", () => {
       expect(sessionStorage.getItem("meeting-layout")).toBe("speaker");
       fireEvent.keyDown(window, { key: "l" });
       expect(toggle().getAttribute("aria-label")).toBe("Switch to speaker view");
+    });
+  });
+
+  describe("meeting media status", () => {
+    afterEach(() => vi.restoreAllMocks());
+    it("shows nothing while connected / when no media was attempted", () => {
+      renderOverlay(true);
+      expect(screen.queryByTestId("meeting-media-status")).toBeNull();
+    });
+    it("shows a failure with Retry that reconnects", () => {
+      vi.spyOn(roomVideo, "getStatus").mockReturnValue("failed");
+      const retry = vi.spyOn(roomVideo, "retry").mockResolvedValue();
+      renderOverlay(true);
+      expect(screen.getByTestId("meeting-media-status").textContent).toContain("Audio & video unavailable");
+      fireEvent.click(screen.getByRole("button", { name: /Retry/ }));
+      expect(retry).toHaveBeenCalledTimes(1);
+    });
+    it("shows a calm note while reconnecting, without Retry", () => {
+      vi.spyOn(roomVideo, "getStatus").mockReturnValue("reconnecting");
+      renderOverlay(true);
+      expect(screen.getByTestId("meeting-media-status").textContent).toContain("reconnecting");
+      expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
     });
   });
 });
