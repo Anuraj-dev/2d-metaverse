@@ -147,9 +147,9 @@ whoever is talking gets the big tile. **Who is speaking** is always visible: a p
 tile, "Aanya is speaking" in the top bar, and in the world a sound-bar badge above their name. Hands are
 not remembered for people who join later.
 
-Sitting down with others now plays a short portal: the room dissolves into paper pixels from your seat, a
-"Joining meeting" card shows the room and who's at the table, then the meeting opens with each person's
-tile flying in from where they sat; leaving pulls the camera back out into the room. If a meeting isn't
+Sitting down with others plays the portal: the camera zooms into the table, a glowing portal charges at
+your seat, then opens across the screen onto the meeting with each person's tile flying out from where they
+sat; leaving closes the portal back down into you as the camera pulls back out into the room. If a meeting isn't
 starting, a card tells you who is still standing ("waiting for Diego to sit"). People who were let in but
 are still at the door no longer block a meeting. Every room door has a live plate (room number, seats,
 and whether it's empty, knock-to-enter, open, full or in a meeting), and the campus map numbers each room.

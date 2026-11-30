@@ -147,7 +147,7 @@ into the modules).
 | `game/interactables.ts` | Tiled objects → interactable defs + hit test |
 | `game/meetingUi.ts` | server meeting-lifecycle events → client meeting state + portal-in/out actions |
 | `game/meetingReadiness.ts` | who a seated room is waiting for (explains the server's all-seated rule) |
-| `game/portalWipe.ts` | pixel-dissolve wipe timing for the room → meeting portal |
+| `game/portalReveal.ts` | portal geometry/timing: cover radius, origin clamp, charge/open/close durations, sparks |
 | `game/doorPlate.ts` | live door plate content (number, occupancy, knock/open/full/meeting) + placement |
 | `game/meetingSignals.ts` | raised-hand queue, reaction bursts, speaker-view spotlight, "X is speaking" line |
 | `game/meetingRoster.ts` | meeting roster diffs (join/leave copy), People-panel order, per-player tile tint, avatar scale |
@@ -562,21 +562,24 @@ join/leave system lines) and **People** (you, admin, everyone; the admin also
 gets the door switch + approve/deny there). Join/leave diffs come from the pure
 `rosterChanges`/`rosterChangeText`; a solo hint explains how others join.
 
-**Room → meeting portal choreography** (`ui/PixelWipe.tsx` + pure
-`game/portalWipe.ts`): Phaser punches the camera into the table (no fade to
-black any more); the overlay covers the screen with a pixel-paper dissolve
-spreading from your seat (`planWipe`: per-cell delay by distance + a
-deterministic jitter, ≤1200 CSS-animated cells); the captured frame is shown
-SHARP the instant Phase A delivers it (the scene sleeps right after — this is
-what kept the canvas from blanking), then a "Joining meeting" card (room,
-faces, count) holds `INTRO_HOLD_MS` before Phase B is signalled; on reveal the
-pixels clear from the centre, the backdrop eases into its blur/sepia, the top
-bar and side panel spring in, and each tile flies in from that player's
-on-screen spot (`MeetingGrid` `intro.origins`, WAAPI FLIP from App's
-portal-start position map). Leaving dissolves the overlay (AnimatePresence
-exit) while `WorldScene.portalOut` pulls the camera back out from the table.
-Reduced motion: instant cover/uncover, no fly-in, no pull-back. The meeting
-chunk is preloaded on sit/countdown so the wipe starts on the first frame.
+**Room → meeting portal choreography** (`MeetingOverlay` `PortalRing` + pure
+`game/portalReveal.ts`): Phaser punches the camera into the table; the
+cyan → violet → magenta gradient ring **charges** at your seat (spinning
+dashed rings, a swirling violet surface, sparks spiralling in, the room dimming
+around it) and reports Phase B ready after `PORTAL_CHARGE_MS`. The frozen
+frame is shown SHARP around the portal the instant Phase A captures it (the
+scene sleeps right after — this is what keeps the canvas from blanking). On
+reveal the portal **opens**: a clip-path circle onto the meeting grows from the
+seat to `portalCoverRadius` with the ring riding its edge (one radius motion
+value drives both; strokes are non-scaling), tiles fly out from where each
+person sat, the top bar and side panel spring in. On Leave, `usePresence`
+keeps the overlay mounted while the portal **closes** back down to screen
+centre (where the waking camera puts you) as `WorldScene.portalOut` pulls the
+camera back out — the clip is written straight to the DOM because an exiting
+motion subtree stops applying style updates. Sounds are the established
+cues: `portal_in` on portal-enter, `meeting_join` as the portal opens,
+`portal_out` + `meeting_leave` on the way out. Reduced motion: no ring, the
+portal is simply open/closed. The meeting chunk is preloaded on sit/countdown.
 
 **"Why hasn't it started?"** (`ui/MeetingReadiness.tsx` + pure
 `game/meetingReadiness.ts`): while you're seated with no meeting running, the

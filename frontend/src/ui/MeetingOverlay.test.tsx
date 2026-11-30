@@ -62,19 +62,18 @@ function deliverCooldown(payload: ChatCooldownPayload): void {
 }
 
 describe("MeetingOverlay", () => {
-  it("covers the screen with the pixel wipe (no grid) before the reveal", () => {
+  it("charges the portal ring at the seat (no grid) before the reveal", () => {
     renderOverlay(false);
-    expect(screen.getByTestId("portal-wipe").getAttribute("data-mode")).toBe("cover");
+    expect(screen.getByTestId("portal-ring").className).toContain("charging");
     expect(screen.queryByTestId("grid-stub")).toBeNull();
   });
 
-  it("signals Phase B once the wipe has covered the screen, then shows the intro card", () => {
+  it("signals Phase B once the portal has charged — not before", () => {
     vi.useFakeTimers();
     try {
       const onBurstCovered = vi.fn();
       render(
         <MeetingOverlay
-          roomId="3"
           backdrop={null}
           revealed={false}
           participants={roster}
@@ -83,37 +82,34 @@ describe("MeetingOverlay", () => {
           onBurstCovered={onBurstCovered}
         />,
       );
+      act(() => vi.advanceTimersByTime(200));
       expect(onBurstCovered).not.toHaveBeenCalled();
-      act(() => vi.advanceTimersByTime(2000));
+      act(() => vi.advanceTimersByTime(1000));
       expect(onBurstCovered).toHaveBeenCalledTimes(1);
-      expect(screen.getByText("Joining meeting")).toBeTruthy();
-      expect(screen.getByText("Mandakini Hostel · Room 3")).toBeTruthy();
-      expect(document.querySelector(".portal-intro")?.className).toContain("shown");
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("opens the wipe onto the meeting on reveal, then removes it", () => {
-    vi.useFakeTimers();
-    try {
-      const props = {
-        backdrop: null,
-        participants: roster,
-        selfId: "me",
-        seat: { sx: 100, sy: 120 },
-        onBurstCovered: () => {},
-      };
-      const { rerender } = render(<MeetingOverlay {...props} revealed={false} />);
-      act(() => vi.advanceTimersByTime(2000));
-      rerender(<MeetingOverlay {...props} revealed />);
-      expect(screen.getByTestId("portal-wipe").getAttribute("data-mode")).toBe("uncover");
-      expect(screen.getByTestId("grid-stub")).toBeTruthy();
-      act(() => vi.advanceTimersByTime(2000));
-      expect(screen.queryByTestId("portal-wipe")).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+  it("shows the frozen room around the portal as soon as Phase A captures it", () => {
+    const { container } = renderOverlay(false, "data:image/png;base64,abc");
+    const world = container.querySelector(".portal-world") as HTMLElement;
+    expect(world.style.backgroundImage).toContain("data:image/png;base64,abc");
+  });
+
+  it("opens the portal onto the meeting on reveal (the grid lives inside the portal window)", () => {
+    const props = {
+      backdrop: null,
+      participants: roster,
+      selfId: "me",
+      seat: { sx: 100, sy: 120 },
+      onBurstCovered: () => {},
+    };
+    const { rerender, container } = render(<MeetingOverlay {...props} revealed={false} />);
+    rerender(<MeetingOverlay {...props} revealed />);
+    const view = container.querySelector(".meeting-portal-view") as HTMLElement;
+    expect(view.contains(screen.getByTestId("grid-stub"))).toBe(true);
+    expect(view.style.clipPath).toMatch(/^circle\(/);
   });
 
   it("cross-fades to the grid over the blurred snapshot after the reveal", () => {
