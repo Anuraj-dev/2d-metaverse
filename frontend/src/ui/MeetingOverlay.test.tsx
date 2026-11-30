@@ -113,6 +113,12 @@ describe("MeetingOverlay", () => {
     expect(view.style.clipPath).toMatch(/^circle\(/);
   });
 
+  it("drops the portal clip once fully open, so a resize cannot cut off the controls", () => {
+    const { container } = renderOverlay(true);
+    const view = container.querySelector(".meeting-portal-view") as HTMLElement;
+    expect(view.style.clipPath).toBe("none");
+  });
+
   it("cross-fades to the grid over the blurred snapshot after the reveal", () => {
     const { container } = renderOverlay(true, "data:image/png;base64,abc");
     expect(screen.getByTestId("grid-stub").getAttribute("data-count")).toBe("2");

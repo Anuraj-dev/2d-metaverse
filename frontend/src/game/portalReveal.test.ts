@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampOrigin, portalCoverRadius, portalSparks } from "./portalReveal";
+import { clampOrigin, portalClipPath, portalCloseGeometry, portalCoverRadius, portalSparks } from "./portalReveal";
 
 describe("portalCoverRadius", () => {
   it("reaches the farthest corner from the seat, plus margin", () => {
@@ -38,5 +38,29 @@ describe("portalSparks", () => {
       expect(s.distance).toBeLessThanOrEqual(3.8);
       expect(s.delay).toBeLessThan(420);
     }
+  });
+});
+
+describe("portalClipPath", () => {
+  it("clips to the circle while charging, opening or closing", () => {
+    expect(portalClipPath({ radius: 46, x: 100, y: 120 }, false)).toBe("circle(46px at 100px 120px)");
+  });
+  it("removes the clip entirely once fully open (a resize can never cut off controls)", () => {
+    expect(portalClipPath({ radius: 400, x: 100, y: 120 }, true)).toBe("none");
+  });
+});
+
+describe("portalCloseGeometry", () => {
+  it("starts covering the CURRENT viewport after a portrait → landscape rotation", () => {
+    // Opened in portrait (390×844) from the seat; closed in landscape (844×390).
+    const close = portalCloseGeometry({ x: 200, y: 700 }, 844, 390);
+    // The centre is pulled back on screen and the radius covers every current corner.
+    expect(close.from.x).toBe(200);
+    expect(close.from.y).toBe(330);
+    for (const [cx, cy] of [[0, 0], [844, 0], [0, 390], [844, 390]] as const) {
+      expect(Math.hypot(cx - close.from.x, cy - close.from.y)).toBeLessThanOrEqual(close.from.radius);
+    }
+    // …and shrinks into the current screen centre.
+    expect(close.to).toEqual({ x: 422, y: 195 });
   });
 });

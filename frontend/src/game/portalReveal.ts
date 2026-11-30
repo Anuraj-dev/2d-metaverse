@@ -35,6 +35,29 @@ export function clampOrigin(origin: { x: number; y: number }, width: number, hei
   return { x: cx, y: cy };
 }
 
+/**
+ * The portal window's CSS clip. Once the portal is fully open (and not closing)
+ * there is no clip at all: a circle sized to the viewport at mount would cut
+ * off controls after a resize or rotation (portrait → landscape moves the
+ * right-hand controls, Leave included, outside it).
+ */
+export function portalClipPath(view: { radius: number; x: number; y: number }, fullyOpen: boolean): string {
+  return fullyOpen ? "none" : `circle(${view.radius}px at ${view.x}px ${view.y}px)`;
+}
+
+/**
+ * Where the close animation starts and ends, from the viewport as it is NOW:
+ * the window starts covering the current screen from the (re-clamped) portal
+ * centre and shrinks into the current screen centre.
+ */
+export function portalCloseGeometry(origin: { x: number; y: number }, width: number, height: number) {
+  const from = clampOrigin(origin, width, height);
+  return {
+    from: { ...from, radius: portalCoverRadius(from, width, height) },
+    to: { x: width / 2, y: height / 2 },
+  };
+}
+
 export interface PortalSpark {
   /** Start angle (deg) of the spark's inward spiral. */
   angle: number;

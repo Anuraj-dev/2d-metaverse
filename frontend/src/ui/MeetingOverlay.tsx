@@ -75,6 +75,8 @@ import {
   PORTAL_OPEN_EASE,
   PORTAL_OPEN_MS,
   clampOrigin,
+  portalClipPath,
+  portalCloseGeometry,
   portalCoverRadius,
   portalSparks,
 } from "../game/portalReveal";
@@ -325,17 +327,19 @@ export default function MeetingOverlay({
   const ringVisible = !opened || closing;
   // The window onto the meeting is a clip-path circle written straight to the
   // DOM from the motion values: an exiting motion subtree stops applying style
-  // updates, which would freeze the close.
+  // updates, which would freeze the close. Fully open, the clip is removed so a
+  // resize/rotation can never cut off the controls.
+  const fullyOpen = opened && isPresent;
   const portalView = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const apply = () => {
       const el = portalView.current;
-      if (el) el.style.clipPath = `circle(${radius.get()}px at ${ox.get()}px ${oy.get()}px)`;
+      if (el) el.style.clipPath = portalClipPath({ radius: radius.get(), x: ox.get(), y: oy.get() }, fullyOpen);
     };
     apply();
     const offs = [radius.on("change", apply), ox.on("change", apply), oy.on("change", apply)];
     return () => offs.forEach((off) => off());
-  }, [radius, ox, oy, revealed]);
+  }, [radius, ox, oy, revealed, fullyOpen]);
 
   // Charge, then hand Phase B to the shell (reduced motion: immediately).
   useEffect(() => {
@@ -377,14 +381,19 @@ export default function MeetingOverlay({
       removeRef.current?.();
       return;
     }
-    const centre = { x: viewport.w / 2, y: viewport.h / 2 };
+    // Close from the viewport as it is now (it may have been resized or
+    // rotated since the portal opened), not the mount-time size.
+    const close = portalCloseGeometry({ x: ox.get(), y: oy.get() }, window.innerWidth, window.innerHeight);
+    ox.set(close.from.x);
+    oy.set(close.from.y);
+    radius.set(close.from.radius);
     const opts = { duration: PORTAL_CLOSE_MS / 1000, ease: [0.6, 0, 0.3, 1] as [number, number, number, number] };
     animate(radius, 0, { ...opts, onComplete: () => removeRef.current?.() });
-    animate(ox, centre.x, opts);
-    animate(oy, centre.y, opts);
+    animate(ox, close.to.x, opts);
+    animate(oy, close.to.y, opts);
     // No cleanup: the close must run to completion; the component unmounts
     // right after it (safeToRemove), which also ends the motion values.
-  }, [isPresent, canAnimateClose, radius, ox, oy, viewport]);
+  }, [isPresent, canAnimateClose, radius, ox, oy]);
 
   // Room admin state, shared with the in-world card (which steps aside while the
   // grid is up): the admin's door switch + approve/deny dock in here instead of
