@@ -30,6 +30,7 @@ import { outcomeNeedsAttention } from "./media/publicationState";
 import {
   MEETING_NONE,
   meetingUiReduce,
+  meetingUiRoomExit,
   type MeetingUiEvent,
   type MeetingUiState,
 } from "./game/meetingUi";
@@ -385,6 +386,9 @@ export default function App() {
     );
     const offRoomLeft = bus.on("room-left", () => {
       inPrivateRoom = false;
+      // A countdown never outlives the room (its cancel/start no longer reach us).
+      meetingState = meetingUiRoomExit(meetingState);
+      setMeeting(meetingState);
       transition(async () => {
         await roomVideo.leave();
         if (selfId) await worldAudio.start(SPACE_ID, selfId);

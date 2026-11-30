@@ -439,6 +439,24 @@ describe("App shell", () => {
     expect(screen.queryByTestId("meeting-overlay")).toBeNull();
   });
 
+  it("clears the meeting countdown when the player leaves the room before it resolves", async () => {
+    render(<App />);
+    await enterAndInit();
+    await emit(() =>
+      netMock.net.emit("meeting-countdown", {
+        roomId: "D",
+        durationMs: 3000,
+        participants: [
+          { id: SELF, name: "me" },
+          { id: "p2", name: "bob" },
+        ],
+      })
+    );
+    expect(await screen.findByTestId("meeting-countdown")).toBeTruthy();
+    await emit(() => bus.emit("room-left", { roomId: "D" }));
+    expect(screen.queryByTestId("meeting-countdown")).toBeNull();
+  });
+
   it("portals in on meeting-started: portal-enter fires, overlay mounts, reveal waits for A then B", async () => {
     render(<App />);
     await enterAndInit();

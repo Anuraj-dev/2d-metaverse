@@ -43,10 +43,15 @@ export function meetingUiReduce(
 ): { state: MeetingUiState; action: MeetingUiAction } {
   switch (event.type) {
     case "meeting-countdown": {
-      // Room-scoped broadcast: everyone in the room is seated when it fires,
-      // so the local player is always among the participants.
       if (state.status === "in-meeting") return { state, action: "none" }; // stale/misordered
       const { roomId, durationMs, participants } = event.payload;
+      // Room-channel broadcast, but the room channel also holds admitted
+      // visitors still standing in the doorway (outside the interior, so not in
+      // the countdown roster). Only a rostered player counts down; anyone else
+      // drops any countdown they were showing.
+      if (!participants.some((participant) => participant.id === selfId)) {
+        return { state: state.status === "countdown" ? MEETING_NONE : state, action: "none" };
+      }
       return { state: { status: "countdown", roomId, durationMs, participants }, action: "none" };
     }
 
@@ -104,4 +109,13 @@ export function meetingUiReduce(
       return { state, action: "none" };
     }
   }
+}
+
+/**
+ * The local player left the room (walked out, or was moved): a countdown can no
+ * longer be theirs — the room channel's cancel/start events stop reaching them —
+ * so drop it. An in-meeting state is left to the meeting's own leave events.
+ */
+export function meetingUiRoomExit(state: MeetingUiState): MeetingUiState {
+  return state.status === "countdown" ? MEETING_NONE : state;
 }
