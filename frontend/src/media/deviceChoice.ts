@@ -42,9 +42,29 @@ export function deviceOptions(devices: readonly DeviceLike[], kind: DeviceKind):
   return out;
 }
 
-/** Whether the browser is hiding device names (no permission yet). */
+/**
+ * Whether the browser is hiding device names (no permission yet). Before
+ * permission a browser may list an input with BOTH its id and label blank —
+ * that placeholder counts as hidden too.
+ */
 export function labelsHidden(devices: readonly DeviceLike[]): boolean {
-  return devices.some((d) => (d.kind === "audioinput" || d.kind === "videoinput") && d.deviceId !== "" && !d.label);
+  return devices.some((d) => (d.kind === "audioinput" || d.kind === "videoinput") && !d.label);
+}
+
+/**
+ * May the live mic-level meter open the microphone? Only when there is a mic
+ * and the player either asked for a test (an explicit click) or microphone
+ * permission is confirmed granted. Visible device names are NOT enough: they
+ * can come from a camera grant, or be blank placeholders, and opening the
+ * dialog must never trigger a surprise permission prompt.
+ */
+export function micMeterMayStart(input: {
+  devices: readonly DeviceLike[];
+  micPermission: string;
+  testRequested: boolean;
+}): boolean {
+  if (!input.devices.some((d) => d.kind === "audioinput")) return false;
+  return input.testRequested || input.micPermission === "granted";
 }
 
 /**

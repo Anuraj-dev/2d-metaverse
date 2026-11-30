@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { deviceOptions, labelsHidden, levelPercent, selectedDevice, type DeviceLike } from "./deviceChoice";
+import {
+  deviceOptions,
+  labelsHidden,
+  levelPercent,
+  micMeterMayStart,
+  selectedDevice,
+  type DeviceLike,
+} from "./deviceChoice";
 
 const dev = (deviceId: string, kind: string, label = ""): DeviceLike => ({ deviceId, kind, label });
 
@@ -37,7 +44,9 @@ describe("labelsHidden", () => {
     [[dev("a", "audioinput", "Mic")], false],
     [[dev("a", "audioinput")], true],
     [[dev("o", "audiooutput")], false],
-    [[dev("", "audioinput")], false],
+    // Pre-permission placeholder: id AND label blank — still hidden.
+    [[dev("", "audioinput")], true],
+    [[dev("", "audiooutput")], false],
   ])("%j → %s", (devices, out) => {
     expect(labelsHidden(devices)).toBe(out);
   });
@@ -67,5 +76,21 @@ describe("levelPercent", () => {
     [0.075, 50],
   ])("rms %d → %d%%", (rms, pct) => {
     expect(levelPercent(rms)).toBe(pct);
+  });
+});
+
+describe("micMeterMayStart", () => {
+  const blankMic = [dev("", "audioinput")];
+  const namedMic = [dev("a1", "audioinput", "Built-in Mic")];
+  it.each<[string, DeviceLike[], string, boolean, boolean]>([
+    ["blank pre-permission mic, nothing asked → no prompt on open", blankMic, "prompt", false, false],
+    ["blank mic, permission state unknown → no prompt on open", blankMic, "unknown", false, false],
+    ["names visible (e.g. via a camera grant) is not mic permission", namedMic, "prompt", false, false],
+    ["denied mic stays closed until the player asks", namedMic, "denied", false, false],
+    ["confirmed microphone permission starts the meter", namedMic, "granted", false, true],
+    ["an explicit test click starts the meter", blankMic, "prompt", true, true],
+    ["no microphone at all never starts it", [dev("v1", "videoinput", "Cam")], "granted", true, false],
+  ])("%s", (_name, devices, micPermission, testRequested, out) => {
+    expect(micMeterMayStart({ devices, micPermission, testRequested })).toBe(out);
   });
 });

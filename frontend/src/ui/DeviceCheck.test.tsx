@@ -52,6 +52,40 @@ describe("DeviceCheck", () => {
     await screen.findByRole("option", { name: "Mic A" });
   });
 
+  it("never opens the mic on open for a blank pre-permission microphone; Test microphone does", async () => {
+    // Before permission a browser can list an input with BOTH id and label blank.
+    devices = [dev("", "audioinput", ""), dev("", "videoinput", "")];
+    render(<DeviceCheck onClose={() => {}} />);
+    await screen.findByRole("button", { name: "Allow access" });
+    const test = await screen.findByRole("button", { name: /Test microphone/ });
+    expect(getUserMedia).not.toHaveBeenCalled();
+    fireEvent.click(test);
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledWith({ audio: true }));
+  });
+
+  it("does not open the mic just because device names are visible", async () => {
+    render(<DeviceCheck onClose={() => {}} />);
+    await screen.findByRole("option", { name: "Built-in Mic" });
+    expect(screen.getByRole("button", { name: /Test microphone/ })).toBeTruthy();
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it("starts the meter on open once microphone permission is confirmed granted", async () => {
+    Object.defineProperty(navigator, "permissions", {
+      configurable: true,
+      value: {
+        query: vi.fn(async () => ({ state: "granted", addEventListener: vi.fn(), removeEventListener: vi.fn() })),
+      },
+    });
+    try {
+      render(<DeviceCheck onClose={() => {}} />);
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalledWith({ audio: true }));
+      expect(screen.queryByRole("button", { name: /Test microphone/ })).toBeNull();
+    } finally {
+      Reflect.deleteProperty(navigator, "permissions");
+    }
+  });
+
   it("only turns the camera on when asked", async () => {
     render(<DeviceCheck onClose={() => {}} />);
     await screen.findByRole("option", { name: "FaceTime HD" });
