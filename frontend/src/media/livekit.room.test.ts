@@ -337,6 +337,28 @@ describe("RoomVideo join invalidated by leave (PR 183 review: retry after leavin
     expect(roomVideo.lkRoom).toBeNull();
   });
 
+  it("abandon while a Retry awaits its teardown stops the Retry from joining again", async () => {
+    await roomVideo.join("9");
+    let finishDisconnect: () => void = () => {};
+    lk.disconnect.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDisconnect = resolve;
+        }),
+    );
+    lk.connect.mockClear();
+    const retrying = roomVideo.retry();
+    await vi.waitFor(() => expect(lk.disconnect).toHaveBeenCalledTimes(1));
+
+    roomVideo.abandon();
+    finishDisconnect();
+    await retrying;
+
+    expect(lk.connect).not.toHaveBeenCalled();
+    expect(roomVideo.getStatus()).toBe("idle");
+    expect(roomVideo.lkRoom).toBeNull();
+  });
+
   it("abandon during the publish step stops the mic from following the camera", async () => {
     setMediaPrefs({ micOn: true, camOn: true });
     let finishCam: () => void = () => {};

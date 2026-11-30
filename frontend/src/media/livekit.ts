@@ -384,7 +384,11 @@ class RoomVideo {
   async retry(): Promise<void> {
     const roomId = this.wantedRoomId;
     if (!roomId) return;
-    await this.leave();
+    // Keep the wanted room through the teardown (the `failed` unwind keeps it),
+    // then re-check it: an abandon() (a local stand) during the disconnect
+    // clears it, and the retry must not start a fresh join after Leave.
+    await this.leave({ failed: true });
+    if (this.wantedRoomId !== roomId) return;
     await this.join(roomId);
   }
   private roomListeners = new Set<() => void>();

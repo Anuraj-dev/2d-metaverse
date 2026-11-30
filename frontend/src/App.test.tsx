@@ -326,12 +326,13 @@ describe("App shell", () => {
     media.roomVideo.retry.mockImplementationOnce(async () => void order.push("retry"));
     const done = vi.fn();
 
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await waitFor(() => expect(media.roomVideo.join).toHaveBeenCalled());
+    // Stand and Retry while the seat join is in flight.
     await emit(() => {
-      netMock.net.emit("seat-update", { roomId: "D", playerId: SELF });
       bus.emit("stood");
       bus.emit("meeting-media-retry", { done });
     });
-    await waitFor(() => expect(media.roomVideo.join).toHaveBeenCalled());
     // Retry must wait its turn: nothing runs while the seat join is in flight.
     expect(media.roomVideo.retry).not.toHaveBeenCalled();
     await act(async () => finishJoin());
@@ -362,6 +363,24 @@ describe("App shell", () => {
     expect(media.roomVideo.leave).not.toHaveBeenCalled();
     await act(async () => finishRetry());
     await waitFor(() => expect(media.roomVideo.leave).toHaveBeenCalledTimes(1));
+  });
+
+  it("a stand while the seat job still waits on world audio never joins the room", async () => {
+    render(<App />);
+    await enterAndInit();
+    const gate = deferred();
+    media.worldAudio.stop.mockImplementationOnce(() => gate.promise);
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await waitFor(() => expect(media.worldAudio.stop).toHaveBeenCalledTimes(1));
+
+    act(() => bus.emit("stood"));
+    gate.resolve();
+    await waitFor(() => expect(media.roomVideo.leave).toHaveBeenCalledTimes(1));
+    expect(media.roomVideo.join).not.toHaveBeenCalled();
+
+    // A later sit is a fresh intent and joins as usual.
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await waitFor(() => expect(media.roomVideo.join).toHaveBeenCalledWith("D"));
   });
 
   it("leaving a room leaves room video then restarts world audio", async () => {
@@ -776,7 +795,8 @@ describe("App shell", () => {
     const busEvents: string[] = [];
     // At each portal-enter, how far the re-sit's media had got: the new
     // attempt's cinematic must start only after the stand's leave and the
-    // re-sit's join ran, never as the stale attempt-1 op ahead of them.
+    // re-sit's join ran, never as the stale attempt-1 op ahead of them. (The
+    // first sit's join never runs: the stand made its waiting seat job stale.)
     const mediaAtEnter: { leaves: number; joins: number }[] = [];
     const offEnter = bus.on("portal-enter", () => {
       busEvents.push("portal-enter");
@@ -815,7 +835,7 @@ describe("App shell", () => {
     gate.resolve();
     await waitFor(() => expect(busEvents).toContain("portal-enter"));
     expect(busEvents).toEqual(["portal-enter"]);
-    expect(mediaAtEnter).toEqual([{ leaves: 1, joins: 2 }]);
+    expect(mediaAtEnter).toEqual([{ leaves: 1, joins: 1 }]);
 
     // Attempt 2 completes normally and releases the queue behind it.
     await emit(() => bus.emit("portal-phase-a-done", { image: null }));
