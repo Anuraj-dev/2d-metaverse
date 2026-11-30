@@ -59,7 +59,7 @@ const MeetingOverlay = lazy(loadMeetingOverlay);
 /** LiveKit transports used by the media sequencer (only the methods App calls). */
 interface MediaTransports {
   worldAudio: Pick<typeof worldAudio, "start" | "stop">;
-  roomVideo: Pick<typeof roomVideo, "join" | "leave">;
+  roomVideo: Pick<typeof roomVideo, "join" | "leave" | "retry">;
   stageVideo: Pick<typeof stageVideo, "joinAsAudience" | "leave" | "goLive" | "goOffAir">;
 }
 const LIVE_MEDIA: MediaTransports = { worldAudio, roomVideo, stageVideo };
@@ -68,7 +68,7 @@ const LIVE_MEDIA: MediaTransports = { worldAudio, roomVideo, stageVideo };
 const noop = async (): Promise<void> => {};
 const MOCK_MEDIA: MediaTransports = {
   worldAudio: { start: noop, stop: noop },
-  roomVideo: { join: noop, leave: noop },
+  roomVideo: { join: noop, leave: noop, retry: noop },
   stageVideo: {
     joinAsAudience: noop,
     leave: noop,
@@ -371,6 +371,18 @@ export default function App() {
       }
     );
     const offStood = bus.on("stood", () => transition(() => roomVideo.leave()));
+    // The meeting bar's Retry runs on the same queue as seat/stand/room
+    // transitions, so it can never race a leave: once the player stood up or
+    // left, the queued retry finds no wanted room and does nothing.
+    const offMediaRetry = bus.on("meeting-media-retry", (p?: { done?: () => void }) =>
+      transition(async () => {
+        try {
+          await roomVideo.retry();
+        } finally {
+          p?.done?.();
+        }
+      }),
+    );
     const offRoomLeft = bus.on("room-left", () => {
       inPrivateRoom = false;
       transition(async () => {
@@ -527,6 +539,7 @@ export default function App() {
       offRoomEntered();
       offSeat();
       offStood();
+      offMediaRetry();
       offRoomLeft();
       offOnAir();
       offOffAir();

@@ -354,7 +354,18 @@ class RoomVideo {
   /* ---- Media connection status (shown in the meeting bar) ---- */
   private status: MeetingMediaStatus = "idle";
   private statusListeners = new Set<() => void>();
-  private lastRoomId: string | null = null;
+  /**
+   * The meeting room media is currently wanted for: set by join(), cleared by
+   * leave(). Retry reconnects only while it is set, so a retry that runs after
+   * the player left (stood up / left the room) is a no-op.
+   */
+  private wantedRoomId: string | null = null;
+  /**
+   * Join-attempt generation: every join() mints one and leave() advances it,
+   * so a join whose token fetch or connect was still in flight when the player
+   * left can never go on to connect, report "connected", or publish media.
+   */
+  private attempt = 0;
   getStatus = (): MeetingMediaStatus => this.status;
   onStatusChanged = (cb: () => void): (() => void) => {
     this.statusListeners.add(cb);
@@ -365,9 +376,13 @@ class RoomVideo {
     this.status = next;
     this.statusListeners.forEach((cb) => cb());
   }
-  /** Tear down and reconnect to the last meeting room (the "Retry" action). */
+  /**
+   * Tear down and reconnect to the current meeting room (the "Retry" action).
+   * Callers run it on App's media queue (`meeting-media-retry`), so it is
+   * ordered with seat/stand/room transitions; after a leave it is a no-op.
+   */
   async retry(): Promise<void> {
-    const roomId = this.lastRoomId;
+    const roomId = this.wantedRoomId;
     if (!roomId) return;
     await this.leave();
     await this.join(roomId);
@@ -416,13 +431,17 @@ class RoomVideo {
 
   async join(roomId: string) {
     if (this.room) return;
-    this.lastRoomId = roomId;
+    const attempt = ++this.attempt;
+    const current = () => attempt === this.attempt;
+    this.wantedRoomId = roomId;
     this.setStatus("connecting");
     // Definitely assigned when the try completes normally (the catch returns).
     let room: LKRoom;
     try {
       const { token, url } = await fetchToken(roomRoomName(roomId));
       const { Room, RoomEvent, Track } = await import("livekit-client");
+      // Left (or superseded) while the token was in flight: never connect.
+      if (!current()) return;
       room = new Room(roomOptions(true));
       this.setRoom(room);
       // Remote camera + screen-share video is subscribed by the SDK and read
@@ -472,8 +491,15 @@ class RoomVideo {
         if (this.room === room && !this.leaving) this.setStatus("failed");
       });
       await room.connect(url, token);
+      if (!current()) {
+        // leave() ran mid-connect (it already reset status and lkRoom); make
+        // sure the late connection is closed rather than left receiving.
+        await room.disconnect();
+        return;
+      }
       this.setStatus("connected");
     } catch (e) {
+      if (!current()) return;
       this.setStatus("failed");
       // A failed token fetch/connect must not leave the dead Room behind: a
       // non-null `lkRoom` short-circuits every later join() and keeps
@@ -481,7 +507,7 @@ class RoomVideo {
       // through leave() so `setRoom(null)` notifies onRoomChanged subscribers
       // and the next join() retries with a fresh connection.
       console.warn("Room video unavailable:", e);
-      await this.leave({ keepStatus: true });
+      await this.leave({ failed: true });
       return;
     }
     // Respect the player's sticky mic/cam mute (global control bar, PRD 20) so a
@@ -489,11 +515,14 @@ class RoomVideo {
     // Pref application failures (e.g. a getUserMedia denial) must NOT tear down
     // the connected room — the meeting still works receive-only.
     try {
+      if (!current()) return;
       const wanted = getMediaPrefs();
       // A fresh room is unpublished. Do not touch capture APIs at all until the
       // player has explicitly enabled that device in this browser session.
       if (wanted.camOn) await room.localParticipant.setCameraEnabled(true);
-      if (wanted.micOn) await room.localParticipant.setMicrophoneEnabled(true);
+      // Re-check between publishes: a leave during the camera publish must not
+      // be followed by a hot mic.
+      if (wanted.micOn && current()) await room.localParticipant.setMicrophoneEnabled(true);
     } catch (e) {
       console.warn("Applying media prefs to room failed:", e);
     }
@@ -571,8 +600,17 @@ class RoomVideo {
   }
 
   private leaving = false;
-  async leave(opts: { keepStatus?: boolean } = {}) {
-    if (!opts.keepStatus) this.setStatus("idle");
+  /**
+   * Disconnect from the meeting room. `failed` is the join-failure unwind: it
+   * keeps the "failed" status and the wanted room so Retry can reconnect.
+   */
+  async leave(opts: { failed?: boolean } = {}) {
+    if (!opts.failed) {
+      this.setStatus("idle");
+      this.wantedRoomId = null;
+    }
+    // Invalidate any join still in flight (token fetch / connect / publish).
+    this.attempt += 1;
     this.leaving = true;
     this.setSharing(false);
     moderationAppliers.delete(this.applyModeration);

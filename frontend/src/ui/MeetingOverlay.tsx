@@ -489,7 +489,9 @@ export default function MeetingOverlay({
   const [retrying, setRetrying] = useState(false);
   const retryMedia = () => {
     setRetrying(true);
-    void roomVideo.retry().finally(() => setRetrying(false));
+    // Routed through App's media queue (never straight to the transport) so a
+    // retry cannot overtake a stand/leave and reconnect after the player left.
+    bus.emit("meeting-media-retry", { done: () => setRetrying(false) });
   };
 
   // Who is talking (muted/blocked filtered out for this viewer).

@@ -252,3 +252,70 @@ describe("RoomVideo media status (meeting bar)", () => {
     expect(roomVideo.lkRoom).not.toBeNull();
   });
 });
+
+describe("RoomVideo join invalidated by leave (PR 183 review: retry after leaving)", () => {
+  /** A token fetch the test resolves by hand, to land a leave mid-request. */
+  function deferredTokenFetch() {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await gate;
+        return { ok: true, json: async () => ({ livekitToken: "tok", url: "wss://lk.test" }) };
+      }),
+    );
+    return () => release();
+  }
+
+  it("a leave during the token fetch stops the join from ever connecting", async () => {
+    const release = deferredTokenFetch();
+    const joining = roomVideo.join("9");
+    await roomVideo.leave();
+    release();
+    await joining;
+
+    expect(lk.connect).not.toHaveBeenCalled();
+    expect(roomVideo.lkRoom).toBeNull();
+    expect(roomVideo.getStatus()).toBe("idle");
+    expect(lk.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(lk.localParticipant.setCameraEnabled).not.toHaveBeenCalled();
+  });
+
+  it("a leave during connect closes the late connection and publishes nothing", async () => {
+    let finishConnect: () => void = () => {};
+    lk.connect.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishConnect = resolve;
+        }),
+    );
+    const joining = roomVideo.join("9");
+    await vi.waitFor(() => expect(lk.connect).toHaveBeenCalled());
+    await roomVideo.leave();
+    lk.disconnect.mockClear();
+    finishConnect();
+    await joining;
+
+    expect(lk.disconnect).toHaveBeenCalledTimes(1);
+    expect(roomVideo.lkRoom).toBeNull();
+    expect(roomVideo.getStatus()).toBe("idle");
+    expect(lk.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(lk.localParticipant.setCameraEnabled).not.toHaveBeenCalled();
+  });
+
+  it("retry after the player left is a no-op", async () => {
+    lk.connect.mockRejectedValueOnce(new Error("no route"));
+    await roomVideo.join("7");
+    expect(roomVideo.getStatus()).toBe("failed");
+    await roomVideo.leave();
+    lk.connect.mockClear();
+
+    await roomVideo.retry();
+
+    expect(lk.connect).not.toHaveBeenCalled();
+    expect(roomVideo.lkRoom).toBeNull();
+  });
+});

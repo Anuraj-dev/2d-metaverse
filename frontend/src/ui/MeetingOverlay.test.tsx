@@ -334,13 +334,18 @@ describe("MeetingOverlay", () => {
       renderOverlay(true);
       expect(screen.queryByTestId("meeting-media-status")).toBeNull();
     });
-    it("shows a failure with Retry that reconnects", () => {
+    it("shows a failure with Retry that asks the app's media queue to reconnect", () => {
       vi.spyOn(roomVideo, "getStatus").mockReturnValue("failed");
       const retry = vi.spyOn(roomVideo, "retry").mockResolvedValue();
+      const requested = vi.fn();
+      const off = bus.on("meeting-media-retry", requested);
       renderOverlay(true);
       expect(screen.getByTestId("meeting-media-status").textContent).toContain("Audio & video unavailable");
       fireEvent.click(screen.getByRole("button", { name: /Retry/ }));
-      expect(retry).toHaveBeenCalledTimes(1);
+      off();
+      // Never straight to the transport: a direct retry could race a leave.
+      expect(retry).not.toHaveBeenCalled();
+      expect(requested).toHaveBeenCalledTimes(1);
     });
     it("shows a calm note while reconnecting, without Retry", () => {
       vi.spyOn(roomVideo, "getStatus").mockReturnValue("reconnecting");

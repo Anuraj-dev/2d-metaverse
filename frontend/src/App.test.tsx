@@ -19,6 +19,7 @@ const media = vi.hoisted(() => {
     roomVideo: {
       join: ok(),
       leave: ok(),
+      retry: ok(),
       onTracks: vi.fn(() => () => {}),
       setMicEnabled: vi.fn(),
       setCamEnabled: vi.fn(),
@@ -295,6 +296,38 @@ describe("App shell", () => {
     await enterAndInit();
     await emit(() => bus.emit("stood"));
     await waitFor(() => expect(media.roomVideo.leave).toHaveBeenCalled());
+  });
+
+  it("meeting media Retry runs on the media queue, after a pending stand's leave", async () => {
+    render(<App />);
+    await enterAndInit();
+    const order: string[] = [];
+    let finishJoin: () => void = () => {};
+    media.roomVideo.join.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishJoin = () => {
+            order.push("room-join");
+            resolve();
+          };
+        }),
+    );
+    media.roomVideo.leave.mockImplementationOnce(async () => void order.push("room-leave"));
+    media.roomVideo.retry.mockImplementationOnce(async () => void order.push("retry"));
+    const done = vi.fn();
+
+    await emit(() => {
+      netMock.net.emit("seat-update", { roomId: "D", playerId: SELF });
+      bus.emit("stood");
+      bus.emit("meeting-media-retry", { done });
+    });
+    await waitFor(() => expect(media.roomVideo.join).toHaveBeenCalled());
+    // Retry must wait its turn: nothing runs while the seat join is in flight.
+    expect(media.roomVideo.retry).not.toHaveBeenCalled();
+    await act(async () => finishJoin());
+
+    await waitFor(() => expect(done).toHaveBeenCalled());
+    expect(order).toEqual(["room-join", "room-leave", "retry"]);
   });
 
   it("leaving a room leaves room video then restarts world audio", async () => {
