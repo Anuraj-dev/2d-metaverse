@@ -86,18 +86,19 @@ export interface CinematicRef {
  *
  * - `startZoom(onZoomComplete)` runs the camera punch-in and invokes
  *   `onZoomComplete` exactly when the zoom reaches its peak (progress === 1).
- * - `captureSnapshot(onResult)` snapshots the canvas; `onResult` fires with the
- *   frame (or null on failure) once the async snapshot lands.
+ * - `captureSnapshot(onResult)` captures the peak frame; `onResult` fires with
+ *   the frame (or null on failure) once it lands. The frame type is opaque here
+ *   (`Frame`): the scene copies the canvas, tests pass strings.
  * - `scheduleTimeout(onTimeout)` arms the safety timeout that races the
  *   snapshot so a lost snapshot callback can never wedge Phase A open.
  * - `emitDone(image)` emits `portal-phase-a-done` for the React handoff.
  * - `sleep()` puts the scene to sleep (freezes the render loop for the meeting).
  */
-export interface PortalCinematicEffects {
+export interface PortalCinematicEffects<Frame> {
   startZoom: (onZoomComplete: () => void) => void;
-  captureSnapshot: (onResult: (image: string | null) => void) => void;
+  captureSnapshot: (onResult: (image: Frame | null) => void) => void;
   scheduleTimeout: (onTimeout: () => void) => void;
-  emitDone: (image: string | null) => void;
+  emitDone: (image: Frame | null) => void;
   sleep: () => void;
 }
 
@@ -111,7 +112,7 @@ export interface PortalCinematicEffects {
  * generation, sleeping a re-awakened scene) breaks a driver test rather than
  * passing silently. The scene is pure glue that supplies the effects.
  */
-export function runPortalCinematic(ref: CinematicRef, effects: PortalCinematicEffects): void {
+export function runPortalCinematic<Frame>(ref: CinematicRef, effects: PortalCinematicEffects<Frame>): void {
   const begun = beginPortal(ref.get());
   ref.set(begun.state);
   const gen = begun.gen;
@@ -121,7 +122,7 @@ export function runPortalCinematic(ref: CinematicRef, effects: PortalCinematicEf
     // refuse the capture outright — no snapshot, no finish, scene stays awake.
     if (!shouldCapture(ref.get(), gen)) return;
 
-    const finish = (image: string | null) => {
+    const finish = (image: Frame | null) => {
       const decision = finishPortal(ref.get(), gen);
       ref.set(decision.state);
       if (!decision.finish) return; // stale gen, or already finished — do nothing.

@@ -153,7 +153,7 @@ function makeHarness() {
 
   const calls = { captures: 0, timeouts: 0, sleeps: 0, emits: [] as (string | null)[] };
 
-  const effects: PortalCinematicEffects = {
+  const effects: PortalCinematicEffects<string> = {
     startZoom: (cb) => {
       onZoomComplete = cb;
     },

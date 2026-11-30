@@ -20,13 +20,14 @@ const net = vi.hoisted(() => ({
 vi.mock("../net/shared", () => ({ sharedNet: () => net }));
 
 import MeetingOverlay from "./MeetingOverlay";
+import { PORTAL_OPEN_EASING, PORTAL_OPEN_MS, portalWindow } from "../game/portalReveal";
 
 const roster = [
   { id: "me", name: "raja" },
   { id: "p2", name: "bob" },
 ];
 
-function renderOverlay(revealed: boolean, backdrop: string | null = null) {
+function renderOverlay(revealed: boolean, backdrop: HTMLCanvasElement | null = null) {
   return render(
     <MeetingOverlay
       backdrop={backdrop}
@@ -41,10 +42,51 @@ function renderOverlay(revealed: boolean, backdrop: string | null = null) {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   net.on.mockClear();
   // Session-remembered chat-open pref must not leak across cases.
   sessionStorage.clear();
 });
+
+/** A Phase A frame as WorldScene hands it over: a plain canvas copy. */
+function frame(width = 800, height = 480): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = width;
+  c.height = height;
+  return c;
+}
+
+/**
+ * jsdom has no 2D canvas: stand in a recording context so the backdrop blur
+ * path runs. `withFilter: false` models an engine without `ctx.filter`.
+ */
+function stubCanvas2d({ withFilter = true } = {}) {
+  const ctx = {
+    drawImage: vi.fn(),
+    fillRect: vi.fn(),
+    fillStyle: "",
+    ...(withFilter ? { filter: "none" } : {}),
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+    () => ctx as unknown as CanvasRenderingContext2D,
+  );
+  return ctx;
+}
+
+/** A controllable stand-in for the WAAPI open animation. */
+function stubAnimate() {
+  const anim = { onfinish: null as (() => void) | null, cancel: vi.fn() };
+  const animate = vi.fn(() => anim as unknown as Animation);
+  Object.defineProperty(HTMLElement.prototype, "animate", { value: animate, configurable: true, writable: true });
+  return {
+    animate,
+    anim,
+    finish: () => act(() => anim.onfinish?.()),
+    restore: () => {
+      Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    },
+  };
+}
 
 /** Grab the overlay's registered meeting-chat handler and feed it a message. */
 function deliverChat(text: string, id = "p2", name = "bob"): void {
@@ -92,13 +134,58 @@ describe("MeetingOverlay", () => {
     }
   });
 
-  it("shows the frozen room around the portal as soon as Phase A captures it", () => {
-    const { container } = renderOverlay(false, "data:image/png;base64,abc");
-    const world = container.querySelector(".portal-world") as HTMLElement;
-    expect(world.style.backgroundImage).toContain("data:image/png;base64,abc");
+  it("shows the frozen room around the portal as soon as Phase A captures it (the canvas itself, never re-encoded)", () => {
+    stubCanvas2d();
+    const shot = frame();
+    const { container } = renderOverlay(false, shot);
+    const world = container.querySelector(".portal-world");
+    expect(world?.firstChild).toBe(shot);
   });
 
-  it("opens the portal onto the meeting on reveal (the grid lives inside the portal window)", () => {
+  it("opens the portal as ONE compositor transform from the ring's size, then drops the window entirely", () => {
+    const waapi = stubAnimate();
+    try {
+      const props = {
+        backdrop: null,
+        participants: roster,
+        selfId: "me",
+        seat: { sx: 100, sy: 120 },
+        onBurstCovered: () => {},
+      };
+      const { rerender, container } = render(<MeetingOverlay {...props} revealed={false} />);
+      rerender(<MeetingOverlay {...props} revealed />);
+      const view = container.querySelector(".meeting-portal-view") as HTMLElement;
+      // The grid lives inside the round window, which starts at the ring's size…
+      expect(view.contains(screen.getByTestId("grid-stub"))).toBe(true);
+      expect(view.classList.contains("is-open")).toBe(false);
+      const win = portalWindow({ x: 100, y: 120 }, window.innerWidth, window.innerHeight);
+      expect(view.style.transform).toBe(`scale(${win.fromScale})`);
+      expect(view.style.width).toBe(`${win.size}px`);
+      // …and scales up with a single transform-only animation — no clip-path
+      // or radius written per frame.
+      expect(waapi.animate).toHaveBeenCalledTimes(1);
+      expect(waapi.animate).toHaveBeenCalledWith(
+        [{ transform: `scale(${win.fromScale})` }, { transform: "none" }],
+        { duration: PORTAL_OPEN_MS, easing: PORTAL_OPEN_EASING, fill: "forwards" },
+      );
+      expect(view.style.clipPath).toBe("");
+      // The ring bursts as the window opens.
+      expect(screen.getByTestId("portal-ring").className).toContain("is-bursting");
+
+      waapi.finish();
+      // Fully open: no window styling, no clip, no transform — a resize or
+      // rotation can never cut off the controls. The ring is gone.
+      expect(view.classList.contains("is-open")).toBe(true);
+      expect(view.getAttribute("style") ?? "").toBe("");
+      expect(screen.queryByTestId("portal-ring")).toBeNull();
+      expect(waapi.anim.cancel).toHaveBeenCalled();
+    } finally {
+      waapi.restore();
+    }
+  });
+
+  it("lands open at once where WAAPI is unavailable", () => {
+    expect("animate" in HTMLElement.prototype).toBe(false); // jsdom
     const props = {
       backdrop: null,
       participants: roster,
@@ -108,38 +195,52 @@ describe("MeetingOverlay", () => {
     };
     const { rerender, container } = render(<MeetingOverlay {...props} revealed={false} />);
     rerender(<MeetingOverlay {...props} revealed />);
-    const view = container.querySelector(".meeting-portal-view") as HTMLElement;
-    expect(view.contains(screen.getByTestId("grid-stub"))).toBe(true);
-    expect(view.style.clipPath).toMatch(/^circle\(/);
+    expect(container.querySelector(".meeting-portal-view.is-open")).toBeTruthy();
   });
 
-  it("drops the portal clip once fully open, so a resize cannot cut off the controls", () => {
+  it("mounted already revealed: fully open, with no window clip at all", () => {
     const { container } = renderOverlay(true);
     const view = container.querySelector(".meeting-portal-view") as HTMLElement;
-    expect(view.style.clipPath).toBe("none");
+    expect(view.classList.contains("is-open")).toBe(true);
+    expect(view.getAttribute("style")).toBeNull();
+    expect(screen.queryByTestId("portal-ring")).toBeNull();
   });
 
-  it("cross-fades to the grid over the blurred snapshot after the reveal", () => {
-    const { container } = renderOverlay(true, "data:image/png;base64,abc");
+  it("blurs the frozen frame ONCE into a 1/8-size backdrop canvas (no CSS filter)", () => {
+    const ctx = stubCanvas2d();
+    const shot = frame(800, 480);
+    const { container } = renderOverlay(true, shot);
     expect(screen.getByTestId("grid-stub").getAttribute("data-count")).toBe("2");
-    const backdrop = container.querySelector(".meeting-backdrop") as HTMLElement;
-    expect(backdrop.style.backgroundImage).toContain("data:image/png;base64,abc");
+    const blurred = container.querySelector(".meeting-backdrop canvas") as HTMLCanvasElement;
+    expect(blurred).toBeTruthy();
+    expect(blurred).not.toBe(shot);
+    expect([blurred.width, blurred.height]).toEqual([100, 60]);
+    expect(ctx.drawImage).toHaveBeenCalledWith(shot, 0, 0, 100, 60);
+    expect(ctx.filter).toContain("blur(");
+    expect(ctx.fillRect).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a dim scrim where the 2D canvas has no filter support", () => {
+    const ctx = stubCanvas2d({ withFilter: false });
+    const { container } = renderOverlay(true, frame());
+    expect(container.querySelector(".meeting-backdrop canvas")).toBeTruthy();
+    expect(ctx.fillRect).toHaveBeenCalledTimes(1);
   });
 
   it("mounts the in-meeting chat panel alongside the grid once revealed", () => {
     renderOverlay(true);
     expect(screen.getByTestId("meeting-chat")).toBeTruthy();
-    // …and not before the reveal (the burst still covers the viewport).
+    // …and not before the reveal (the ring is still charging).
     cleanup();
     renderOverlay(false);
     expect(screen.queryByTestId("meeting-chat")).toBeNull();
   });
 
-  it("still renders a backdrop when the frame snapshot failed", () => {
+  it("still renders a backdrop when the frame copy failed", () => {
     const { container } = renderOverlay(true, null);
     const backdrop = container.querySelector(".meeting-backdrop") as HTMLElement;
     expect(backdrop).toBeTruthy();
-    expect(backdrop.style.backgroundImage).toBe("");
+    expect(backdrop.childElementCount).toBe(0);
   });
 
   it("Leave stands up via the bus (per-person portal-out path)", () => {
