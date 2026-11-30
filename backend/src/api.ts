@@ -103,7 +103,7 @@ async function presencePosition(
 }
 const authLimiter = rateLimit({
   windowMs: RATE_LIMITS.authWindowMs,
-  limit: RATE_LIMITS.authLimit,
+  limit: config.AUTH_RATE_LIMIT,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   handler: (request, response) => {
@@ -214,7 +214,15 @@ api.post("/signin", authLimiter, async (request, response) => {
     [parsed.data.username]
   );
   const user = result.rows[0];
-  if (!user || !(await verifySecret(parsed.data.password, user.password_hash))) {
+  // An unknown account is reported distinctly so the client can steer the user to
+  // sign up. Signup already reveals taken usernames (409), so this leaks nothing
+  // new; the per-IP auth limiter above still bounds enumeration.
+  if (!user) {
+    await safelyRecordSigninOutcome(response, "account-not-found", requestLog(response, analyticsFallbackLog));
+    response.status(404).json({ error: "account-not-found" });
+    return;
+  }
+  if (!(await verifySecret(parsed.data.password, user.password_hash))) {
     await safelyRecordSigninOutcome(response, "invalid-credentials", requestLog(response, analyticsFallbackLog));
     response.status(401).json({ error: "invalid-credentials" });
     return;

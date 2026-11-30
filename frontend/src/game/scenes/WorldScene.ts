@@ -31,6 +31,7 @@ import { seatTransition } from "../seatDoor";
 import { buildPresenterSeat, canPresenterSit, presenterSit, presenterStandFrom, type PresenterSeatSpec } from "../presenterSeat";
 import { doorPassable, shouldAnnounceKnock, type RoomOpenState } from "../roomAccess";
 import { CINEMATIC_IDLE, cancelPortal, runPortalCinematic, startPortalZoom } from "../portalCinematic";
+import { portalExitFlourish } from "../portalReveal";
 import { interpolateStep } from "../interpolation";
 import { reconcilePresence } from "../connectionState";
 import { interactAction } from "../interaction";
@@ -45,16 +46,15 @@ import { ListenerScope } from "../listenerScope";
 import { isReducedMotion } from "../../ui/reducedMotionBridge";
 
 const ZOOM = 2.2;
-// Portal Phase A (PRD 10): camera punch-in toward the table over ~350ms. The
+// Portal Phase A (PRD 10): camera punch-in toward the table over ~300ms. The
 // factor multiplies the base zoom (the spec's "zoomTo ~2.4" would be a barely
-// visible 9% step from the base 2.2 as an absolute value).
+// visible 9% step from the base 2.2 as an absolute value). It overlaps the
+// React ring's charge (game/portalReveal.ts PORTAL_CHARGE_MS).
 const PORTAL_ZOOM_FACTOR = 2.4;
-const PORTAL_MS = 350;
-/** Portal-out pull-back: start this much closer than normal, ease back out. */
-const PORTAL_OUT_ZOOM_FACTOR = 1.7;
-const PORTAL_OUT_MS = 600;
-// A renderer snapshot is asynchronous; if a driver quirk stalls it, the portal
-// must still hand off (with no backdrop image) rather than hang the sequencer.
+const PORTAL_MS = 300;
+// The peak frame is copied on the next post-render; if that never comes (a
+// lost context, a hidden tab), the portal must still hand off (with no
+// backdrop) rather than hang the sequencer.
 const SNAPSHOT_TIMEOUT_MS = 400;
 
 // Wayfinding signage (PRD 24). Ground labels paint flat on the paving below
@@ -1722,7 +1722,7 @@ export default class WorldScene extends Phaser.Scene {
   }
 
   /**
-   * Portal Phase A (PRD 10): camera punch-in + slow fade toward the table,
+   * Portal Phase A (PRD 10): camera punch-in toward the table,
    * then capture ONE frame at the portal peak for the meeting backdrop, emit
    * `portal-phase-a-done` for the React handoff (game/portalHandoff.ts), and
    * sleep the scene — the render loop stays off for the whole meeting, and
@@ -1738,9 +1738,9 @@ export default class WorldScene extends Phaser.Scene {
     // camera punch-in with an instant cut (state transition preserved).
     const reduced = isReducedMotion();
     cam.stopFollow();
-    // No fade-to-black: the React pixel wipe covers the zoom from the seat
-    // outward, and the captured frame stays bright enough to read as the room
-    // behind the meeting (the overlay applies its own blur + sepia scrim).
+    // No fade-to-black: the React portal ring charges over the zoom at the
+    // seat, and the captured frame stays bright enough to read as the room
+    // behind the meeting (the overlay derives its own blurred, dimmed copy).
     if (!reduced) cam.pan(this.player.x, this.player.y, PORTAL_MS, "Sine.easeInOut");
     // All Phase A wiring (which gate guards which effect, and in what order)
     // lives in runPortalCinematic; the scene only supplies real Phaser effects.
@@ -1756,46 +1756,79 @@ export default class WorldScene extends Phaser.Scene {
         // (reduced motion: instant cut, then the same snapshot/emit/sleep).
         startZoom: (onZoomComplete) =>
           startPortalZoom(cam, ZOOM * PORTAL_ZOOM_FACTOR, PORTAL_MS, reduced, onZoomComplete),
+        // Copy the peak frame canvas→canvas right after the next render, while
+        // the WebGL drawing buffer is still valid. This replaces
+        // renderer.snapshot (readPixels + PNG encode + image decode: a ~35ms
+        // main-thread stall mid-cinematic) with a GPU-side blit.
         captureSnapshot: (onResult) => {
-          try {
-            this.game.renderer.snapshot((snap) => {
-              onResult(snap instanceof HTMLImageElement ? snap.src : null);
-            });
-          } catch {
-            onResult(null);
-          }
+          this.game.events.once(Phaser.Core.Events.POST_RENDER, () => onResult(this.copyFrame()));
         },
         scheduleTimeout: (onTimeout) => {
           this.time.delayedCall(SNAPSHOT_TIMEOUT_MS, onTimeout);
         },
-        emitDone: (image) => bus.emit("portal-phase-a-done", { image }),
+        emitDone: (image: HTMLCanvasElement | null) => bus.emit("portal-phase-a-done", { image }),
         sleep: () => this.scene.sleep(),
       },
     );
   }
 
-  /** Portal-out: invalidate any in-flight Phase A, wake the render loop, and
-   *  restore the camera to world state. */
+  /** A copy of the game canvas as last rendered, or null if it can't be read. */
+  private copyFrame(): HTMLCanvasElement | null {
+    const src = this.game.canvas;
+    try {
+      const copy = document.createElement("canvas");
+      copy.width = src.width;
+      copy.height = src.height;
+      const ctx = copy.getContext("2d", { alpha: false });
+      if (!ctx) return null;
+      ctx.drawImage(src, 0, 0);
+      return copy;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Portal-out: invalidate any in-flight Phase A and wake the render loop NOW —
+   * the overlay is already gone (App unmounts it on the Leave frame), so the
+   * world must be live and controllable on the very next frame. The flourish
+   * (a short camera settle + one expanding ring at the player, ≤180ms) never
+   * gates input, media or the server stand; reduced motion is a hard cut.
+   */
   private portalOut() {
     this.cinematic = cancelPortal(this.cinematic);
-    if (this.scene.isSleeping()) this.scene.wake();
+    // ALWAYS queue the wake, never gate it on isSleeping(). Phaser applies
+    // scene.sleep()/wake() on its next update, in FIFO order: when Phase A has
+    // just queued its sleep, the scene still reads as awake here. A skipped
+    // wake would let that sleep land after the overlay is gone, freezing the
+    // world. Waking an awake scene is a no-op (nothing listens for WAKE).
+    this.scene.wake();
     const cam = this.cameras.main;
     cam.resetFX();
-    // Reduced motion (PRD 25.19): resetFX already cleared any fade, so the world
-    // is visible instantly at normal zoom — no pull-back, no fade-in.
-    if (isReducedMotion()) {
-      cam.setZoom(ZOOM);
-      cam.startFollow(this.player, true, 0.12, 0.12);
-      return;
-    }
-    // Reverse of the portal-in punch: start close on the table and pull back
-    // out into the room while the meeting surface dissolves above (the React
-    // overlay's exit animation) — the world eases back rather than cutting in.
-    cam.setZoom(ZOOM * PORTAL_OUT_ZOOM_FACTOR);
+    cam.zoomEffect.reset();
     cam.centerOn(this.player.x, this.player.y);
     cam.startFollow(this.player, true, 0.12, 0.12);
-    cam.zoomTo(ZOOM, PORTAL_OUT_MS, "Cubic.easeOut", true);
-    cam.fadeIn(PORTAL_OUT_MS * 0.6, 0, 0, 0);
+    const flourish = portalExitFlourish(ZOOM, isReducedMotion());
+    if (!flourish) {
+      cam.setZoom(ZOOM);
+      return;
+    }
+    cam.setZoom(flourish.fromZoom);
+    cam.zoomTo(flourish.toZoom, flourish.durationMs, "Cubic.easeOut", true);
+    // One ring drawn once, then only its transform/alpha tween — no per-frame
+    // redraw. Destroyed when the tween ends.
+    const ring = this.add.graphics({ x: this.player.x, y: this.player.y });
+    ring.lineStyle(2, 0x7c5cff, 0.9).strokeCircle(0, 0, 14);
+    ring.lineStyle(1, 0x38d0ff, 0.8).strokeCircle(0, 0, 11);
+    ring.setDepth(this.player.depth + 1);
+    this.tweens.add({
+      targets: ring,
+      scale: { from: 0.6, to: 2.2 },
+      alpha: { from: 1, to: 0 },
+      duration: flourish.durationMs,
+      ease: "Cubic.easeOut",
+      onComplete: () => ring.destroy(),
+    });
   }
 
   private emitPositions(time: number) {

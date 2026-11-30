@@ -27,6 +27,9 @@ process.env.MEETING_COUNTDOWN_MS ??= "300";
 // Long enough that a knock→approve round trip never races the timeout, short
 // enough that the knock→timeout path resolves within a test's patience.
 process.env.KNOCK_TIMEOUT_MS ??= "1000";
+// Reload reclaim window: long enough to walk back to the door in a test, short
+// enough that a test's lingering reclaim timer never outlives the suite.
+process.env.ROOM_RECLAIM_MS ??= "3000";
 // Moderator allowlist (PRD 25.14): a fixed operator uuid the moderation suite
 // creates a user with. Set here (before src/config.ts snapshots the env) so the
 // config singleton carries it. Non-moderator suites simply never use this id.

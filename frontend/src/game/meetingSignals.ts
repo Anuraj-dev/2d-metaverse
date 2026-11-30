@@ -7,7 +7,7 @@
  * decides what this client shows: the raise-order hand queue, short-lived
  * reaction bursts, the speaker-view spotlight and the top-bar "speaking" line.
  */
-import type { MeetingReaction, MeetingSignalMessage } from "@metaverse/shared";
+import { RATE_LIMITS, type MeetingReaction, type MeetingSignalMessage } from "@metaverse/shared";
 
 export interface RaisedHand {
   id: string;
@@ -110,4 +110,59 @@ export function speakingSummary(names: readonly string[]): string | null {
   if (names.length === 1) return `${names[0] ?? ""} is speaking`;
   if (names.length === 2) return `${names[0] ?? ""} and ${names[1] ?? ""} are speaking`;
   return `${names[0] ?? ""}, ${names[1] ?? ""} and ${names.length - 2} more are speaking`;
+}
+
+/**
+ * Whether the server relays meeting signals at all. An older backend has no
+ * `meeting-signal` handler and drops the emit silently. The hand button flips
+ * only on the server's echo, so without this the controls look dead.
+ *
+ * A relaying server also drops signals silently once the player is over its
+ * rate limit, so a missing echo counts only for a probe the limiter cannot
+ * have dropped (see signalProbeConclusive). Even then the client's last-send
+ * time does not survive a reload while the server's window does, so the UI
+ * reports "unsupported" as "unconfirmed", never as a missing server feature.
+ *
+ *  - unknown:     nothing sent yet, or the last probe proved nothing;
+ *  - pending:     sent, waiting for our own echo (the caller arms a deadline);
+ *  - supported:   an echo of ours arrived, so the server relays (sticky);
+ *  - unsupported: a conclusive probe's deadline passed with no echo. Sending
+ *                 again retries.
+ */
+export type SignalSupport = "unknown" | "pending" | "supported" | "unsupported";
+
+/** How long to wait for our own echo before calling the server unsupported. */
+export const SIGNAL_ECHO_DEADLINE_MS = 5000;
+
+/**
+ * deadline:     no echo by the deadline, and the probe was conclusive;
+ * inconclusive: no echo by the deadline, but the rate limiter may have
+ *               dropped the probe, so nothing is learned.
+ */
+export type SignalSupportEvent = "sent" | "echo" | "deadline" | "inconclusive";
+
+export function nextSignalSupport(state: SignalSupport, event: SignalSupportEvent): SignalSupport {
+  if (state === "supported" || event === "echo") return "supported";
+  if (event === "sent") return "pending";
+  if (state !== "pending") return state;
+  return event === "deadline" ? "unsupported" : "unknown";
+}
+
+/**
+ * The quiet gap that guarantees a send is accepted by the server's
+ * fixed-window limiter: a window opens on its first counted send and expires
+ * `meetingSignalWindowSeconds` later, so a send after a longer silence always
+ * lands in a fresh window. One extra second absorbs network jitter between the
+ * two sends.
+ */
+export const SIGNAL_QUIET_MS = RATE_LIMITS.meetingSignalWindowSeconds * 1000 + 1000;
+
+/**
+ * Whether a send at `sentAt` can tell "no relay" from "rate-limited": only when
+ * the player sent no signal in the previous SIGNAL_QUIET_MS. `lastSentAt` is the
+ * player's previous send from ANY meeting overlay, since the server's window
+ * is per player and outlives a leave and re-entry; null means none this session.
+ */
+export function signalProbeConclusive(lastSentAt: number | null, sentAt: number): boolean {
+  return lastSentAt === null || sentAt - lastSentAt > SIGNAL_QUIET_MS;
 }

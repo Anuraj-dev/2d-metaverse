@@ -20,6 +20,7 @@ x-backend-environment: &backend-environment
   LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-local-development-livekit-secret-change-me}
   MAP_JSON_URL: ${MAP_JSON_URL:-/assets/maps/campus.json}
   TRUST_PROXY: ${TRUST_PROXY:-false}
+  AUTH_RATE_LIMIT: ${AUTH_RATE_LIMIT:-40}
 
 services:
   postgres:

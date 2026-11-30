@@ -2,26 +2,19 @@
  * Phase B of the portal transition + the meeting surface shell (PRD 10).
  *
  * Mounted by App the moment a portal-in begins. Sequence:
- *  1. The warp-burst (motion) expands from the seat and covers the viewport;
- *     when its animation completes we signal `onBurstCovered` (the app shell
- *     feeds "b-ready" into the pure handoff machine, game/portalHandoff.ts).
- *  2. Phaser finishes Phase A (zoom + fade + frame snapshot + scene sleep).
- *  3. When BOTH are done App flips `revealed`: the grid cross-fades in over
- *     the frozen, blurred, darkened snapshot of the game world while the
- *     burst fades out — no gap, no double-flash.
+ *  1. The portal ring charges at your seat; after PORTAL_CHARGE_MS we signal
+ *     `onBurstCovered` (the app shell feeds "b-ready" into the pure handoff
+ *     machine, game/portalHandoff.ts).
+ *  2. Phaser finishes Phase A (zoom + frame copy + scene sleep).
+ *  3. When BOTH are done App flips `revealed`: a round window onto the
+ *     meeting opens from the seat (a compositor-only scale) over the frozen
+ *     frame, then drops all window styling once fully open.
+ * Leaving is instant: App unmounts this on the Leave frame (no exit animation).
  *
  * Lazy-loaded (motion + LiveKit components stay out of the entry chunk).
  */
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import {
-  AnimatePresence,
-  animate,
-  motion,
-  useMotionValue,
-  usePresence,
-  useTransform,
-  type MotionValue,
-} from "motion/react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   DoorOpen,
@@ -46,6 +39,7 @@ import {
   type MeetingParticipant,
   type MeetingReaction,
   type MeetingSignalMessage,
+  type MeetingSignalPayload,
 } from "@metaverse/shared";
 import { bus } from "../game/eventBus";
 import { chatCooldownNotice } from "../game/chatCooldown";
@@ -59,33 +53,28 @@ import { peopleOrder, rosterChangeText, rosterChanges } from "../game/meetingRos
 import {
   BURST_MS,
   EMPTY_SIGNALS,
+  SIGNAL_ECHO_DEADLINE_MS,
   applySignal,
   expireBurst,
   handPosition,
   latestBurstById,
+  nextSignalSupport,
   nextSpotlight,
   pruneSignals,
+  signalProbeConclusive,
   speakingSummary,
+  type SignalSupport,
 } from "../game/meetingSignals";
 import { adminPanelView } from "../game/roomAccess";
-import {
-  PORTAL_CHARGE_MS,
-  PORTAL_CHARGE_RADIUS,
-  PORTAL_CLOSE_MS,
-  PORTAL_OPEN_EASE,
-  PORTAL_OPEN_MS,
-  clampOrigin,
-  portalClipPath,
-  portalCloseGeometry,
-  portalCoverRadius,
-  portalSparks,
-} from "../game/portalReveal";
+import { PORTAL_CHARGE_MS, PORTAL_OPEN_EASING, PORTAL_OPEN_MS, clampOrigin, portalWindow } from "../game/portalReveal";
 import { sharedNet } from "../net/shared";
 import { roomAdminStore } from "./roomAdminStore";
 import { DoorSwitch, KnockRequestList } from "./KnockRequests";
 import MeetingGrid from "./MeetingGrid";
 import MeetingChatPanel from "./MeetingChatPanel";
 import PixelAvatar from "./PixelAvatar";
+import { CanvasSlot, PortalRing } from "./PortalStage";
+import { blurredBackdrop } from "./portalBackdrop";
 import { useReducedMotion } from "./reducedMotionBridge";
 import ReactionIcon from "./ReactionIcon";
 import { REACTIONS, REACTION_META } from "./reactionMeta";
@@ -95,6 +84,22 @@ import { meetingMediaBadge } from "../media/mediaStatus";
 
 /** Which side panel tab is open (null = closed, grid takes the full width). */
 type SidePanel = "chat" | "people" | null;
+
+/**
+ * When this player last sent a meeting signal, from any overlay. Module-level
+ * on purpose: the server's per-player rate window survives a leave and a quick
+ * re-entry, which mounts a fresh overlay (see signalProbeConclusive).
+ */
+let lastSignalSentAt: number | null = null;
+
+/**
+ * What a missing echo is reported as. Deliberately not "this server has no
+ * hands or reactions": a reload resets lastSignalSentAt while the server's
+ * rate window lives on, so even a "conclusive" probe may have been throttled.
+ * Without a server ack the honest claim is only that the signal went
+ * unconfirmed.
+ */
+const SIGNAL_UNCONFIRMED = "Couldn't confirm your hand or reaction reached the room";
 
 /**
  * Session-remembered side-panel preference. Defaults to Chat open on wide
@@ -120,123 +125,6 @@ function writePanelPref(panel: SidePanel): void {
   } catch {
     // Session storage unavailable (private mode) — the state still tracks it.
   }
-}
-
-const SPARKS = portalSparks(18);
-
-/**
- * The portal itself: the cyan → violet → magenta gradient ring (the original
- * portal look) with a counter-rotating inner ring and a glow; while it charges,
- * a swirling violet surface plus sparks spiralling in. Drawn at its charge size
- * and SCALED by the live radius with non-scaling strokes, so the ring stays
- * crisp while it sweeps across the screen riding the edge of the window that
- * opens onto the meeting.
- */
-function PortalRing({
-  x,
-  y,
-  radius,
-  charging,
-  fading,
-}: {
-  x: MotionValue<number>;
-  y: MotionValue<number>;
-  radius: MotionValue<number>;
-  charging: boolean;
-  fading: boolean;
-}) {
-  const scale = useTransform(radius, (r) => r / PORTAL_CHARGE_RADIUS);
-  const size = PORTAL_CHARGE_RADIUS * 2;
-  return (
-    <motion.div
-      className={`portal-ring-wrap${charging ? " charging" : ""}`}
-      data-testid="portal-ring"
-      style={{ x, y, scale, width: size, height: size, marginLeft: -size / 2, marginTop: -size / 2 }}
-      initial={{ opacity: 0 }}
-      animate={{ opacity: fading ? 0 : 1 }}
-      transition={{ duration: fading ? 0.4 : 0.18 }}
-      aria-hidden="true"
-    >
-      {charging && (
-        <>
-          <span className="portal-surface" />
-          {SPARKS.map((sp, i) => (
-            <span
-              key={i}
-              className="portal-spark"
-              style={
-                {
-                  "--a": `${sp.angle}deg`,
-                  "--d": `${sp.distance * PORTAL_CHARGE_RADIUS}px`,
-                  width: sp.size,
-                  height: sp.size,
-                  animationDelay: `${sp.delay}ms`,
-                } as React.CSSProperties
-              }
-            />
-          ))}
-        </>
-      )}
-      <svg className="portal-ring" viewBox="0 0 100 100" width={size} height={size}>
-        <defs>
-          <linearGradient id="portal-trace" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#38d0ff" />
-            <stop offset="45%" stopColor="#7c5cff" />
-            <stop offset="100%" stopColor="#f0b4ff" />
-          </linearGradient>
-        </defs>
-        <circle
-          cx="50"
-          cy="50"
-          r="48"
-          fill="none"
-          stroke="url(#portal-trace)"
-          strokeWidth="12"
-          opacity="0.3"
-          vectorEffect="non-scaling-stroke"
-        />
-        <motion.g
-          style={{ transformOrigin: "50px 50px" }}
-          animate={{ rotate: 360 }}
-          transition={{ duration: 1.1, ease: "linear", repeat: Infinity }}
-        >
-          <motion.circle
-            cx="50"
-            cy="50"
-            r="48"
-            fill="none"
-            stroke="url(#portal-trace)"
-            strokeWidth="4"
-            strokeLinecap="round"
-            vectorEffect="non-scaling-stroke"
-            pathLength={1}
-            strokeDasharray="0.62 0.38"
-            initial={{ strokeDashoffset: 1, opacity: 0 }}
-            animate={{ strokeDashoffset: 0, opacity: 1 }}
-            transition={{ duration: 0.45, ease: "easeOut" }}
-          />
-        </motion.g>
-        <motion.g
-          style={{ transformOrigin: "50px 50px" }}
-          animate={{ rotate: -360 }}
-          transition={{ duration: 1.7, ease: "linear", repeat: Infinity }}
-        >
-          <circle
-            cx="50"
-            cy="50"
-            r="41"
-            fill="none"
-            stroke="url(#portal-trace)"
-            strokeWidth="2"
-            vectorEffect="non-scaling-stroke"
-            pathLength={1}
-            strokeDasharray="0.16 0.09"
-            opacity="0.85"
-          />
-        </motion.g>
-      </svg>
-    </motion.div>
-  );
 }
 
 /** Grid (everyone equal) or Speaker (the talker gets the big tile). */
@@ -275,14 +163,13 @@ function formatElapsed(ms: number): string {
 export interface MeetingOverlayProps {
   /** The meeting's room (names the top bar; scopes the docked admin controls). */
   roomId?: string;
-  backdrop: string | null;
+  /** Phase A's peak frame (a canvas copy), once captured. */
+  backdrop: HTMLCanvasElement | null;
   revealed: boolean;
   participants: MeetingParticipant[];
   selfId: string;
   /** Self screen position at portal start — where the portal opens. */
   seat: { sx: number; sy: number } | null;
-  /** Every player's screen position at portal start: tiles fly in from there. */
-  origins?: Readonly<Record<string, { sx: number; sy: number }>>;
   onBurstCovered: () => void;
 }
 
@@ -293,53 +180,32 @@ export default function MeetingOverlay({
   participants,
   selfId,
   seat,
-  origins,
   onBurstCovered,
 }: MeetingOverlayProps) {
   const selfChar = readSelfChar();
   const reduced = useReducedMotion();
 
   // Portal choreography (Phase B), after Phaser's zoom into the table:
-  //  charge — the gradient ring spins up at your seat, sparks spiral in, the
-  //           room dims around it (Phase B reports ready after PORTAL_CHARGE_MS);
-  //  open   — on reveal a circular window onto the meeting grows from the seat
-  //           until it covers the screen, the ring riding its edge, tiles flying
-  //           out from where everyone sat;
-  //  close  — on Leave the window shrinks back down into you (centre screen,
-  //           where the waking camera puts you) and the room returns around it.
-  // One radius + centre drive both the clip window and the ring.
+  //  charge — the ring spins up at your seat over the frozen frame, sparks
+  //           spiral in, the room dims around it (Phase B reports ready after
+  //           PORTAL_CHARGE_MS);
+  //  open   — on reveal a round window onto the meeting scales up from the
+  //           ring's size until it covers the screen while the ring bursts.
+  //           Only transform/opacity animate (compositor), nothing repaints
+  //           per frame; once open the window styling (and its clip) is gone,
+  //           so a resize/rotation can never cut off the controls.
+  //  leave  — none here: App unmounts the overlay on the Leave frame.
   const [viewport] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
-  const start = clampOrigin(
-    seat ? { x: seat.sx, y: seat.sy } : { x: viewport.w / 2, y: viewport.h / 2 },
-    viewport.w,
-    viewport.h,
-  );
-  const cover = portalCoverRadius(start, viewport.w, viewport.h);
+  const seatPoint = seat ? { x: seat.sx, y: seat.sy } : { x: viewport.w / 2, y: viewport.h / 2 };
+  const start = clampOrigin(seatPoint, viewport.w, viewport.h);
+  const win = portalWindow(seatPoint, viewport.w, viewport.h);
   // Mounted already revealed (no portal-in to play): start fully open.
-  const radius = useMotionValue(revealed ? cover : PORTAL_CHARGE_RADIUS);
-  const ox = useMotionValue(start.x);
-  const oy = useMotionValue(start.y);
   const [openDone, setOpenDone] = useState(revealed);
   // Reduced motion: the portal is simply open the moment the grid reveals.
   const opened = openDone || (revealed && reduced);
-  const [isPresent, safeToRemove] = usePresence();
-  const closing = !isPresent && opened && !reduced;
-  const ringVisible = !opened || closing;
-  // The window onto the meeting is a clip-path circle written straight to the
-  // DOM from the motion values: an exiting motion subtree stops applying style
-  // updates, which would freeze the close. Fully open, the clip is removed so a
-  // resize/rotation can never cut off the controls.
-  const fullyOpen = opened && isPresent;
   const portalView = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const apply = () => {
-      const el = portalView.current;
-      if (el) el.style.clipPath = portalClipPath({ radius: radius.get(), x: ox.get(), y: oy.get() }, fullyOpen);
-    };
-    apply();
-    const offs = [radius.on("change", apply), ox.on("change", apply), oy.on("change", apply)];
-    return () => offs.forEach((off) => off());
-  }, [radius, ox, oy, revealed, fullyOpen]);
+  // Blur + dim the frozen frame once, at 1/8 size (no per-frame CSS filter).
+  const backdropBlur = useMemo(() => (backdrop ? blurredBackdrop(backdrop) : null), [backdrop]);
 
   // Charge, then hand Phase B to the shell (reduced motion: immediately).
   useEffect(() => {
@@ -350,50 +216,27 @@ export default function MeetingOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Open on reveal.
-  useEffect(() => {
-    if (!revealed || openDone) return;
-    if (reduced) {
-      radius.set(cover);
+  // Open on reveal: one WAAPI transform animation, started before first paint
+  // so the window never flashes open. Without WAAPI (old engines, jsdom) it
+  // simply lands open.
+  useLayoutEffect(() => {
+    if (!revealed || opened) return;
+    const el = portalView.current;
+    if (!el || typeof el.animate !== "function") {
+      setOpenDone(true);
       return;
     }
-    const controls = animate(radius, cover, {
-      duration: PORTAL_OPEN_MS / 1000,
-      ease: PORTAL_OPEN_EASE,
-      onComplete: () => setOpenDone(true),
+    const anim = el.animate([{ transform: `scale(${win.fromScale})` }, { transform: "none" }], {
+      duration: PORTAL_OPEN_MS,
+      easing: PORTAL_OPEN_EASING,
+      fill: "forwards",
     });
-    return () => controls.stop();
-  }, [revealed, openDone, reduced, radius, cover]);
-
-  // Close on the way out (AnimatePresence keeps us mounted until safeToRemove).
-  // Started exactly once: `safeToRemove` changes identity across renders, and
-  // restarting the tween each render would stall it.
-  const removeRef = useRef(safeToRemove);
-  useEffect(() => {
-    removeRef.current = safeToRemove;
-  }, [safeToRemove]);
-  const closeStarted = useRef(false);
-  const canAnimateClose = !reduced && opened;
-  useEffect(() => {
-    if (isPresent || closeStarted.current) return;
-    closeStarted.current = true;
-    if (!canAnimateClose) {
-      removeRef.current?.();
-      return;
-    }
-    // Close from the viewport as it is now (it may have been resized or
-    // rotated since the portal opened), not the mount-time size.
-    const close = portalCloseGeometry({ x: ox.get(), y: oy.get() }, window.innerWidth, window.innerHeight);
-    ox.set(close.from.x);
-    oy.set(close.from.y);
-    radius.set(close.from.radius);
-    const opts = { duration: PORTAL_CLOSE_MS / 1000, ease: [0.6, 0, 0.3, 1] as [number, number, number, number] };
-    animate(radius, 0, { ...opts, onComplete: () => removeRef.current?.() });
-    animate(ox, close.to.x, opts);
-    animate(oy, close.to.y, opts);
-    // No cleanup: the close must run to completion; the component unmounts
-    // right after it (safeToRemove), which also ends the motion values.
-  }, [isPresent, canAnimateClose, radius, ox, oy]);
+    anim.onfinish = () => setOpenDone(true);
+    return () => {
+      anim.onfinish = null;
+      anim.cancel();
+    };
+  }, [revealed, opened, win.fromScale]);
 
   // Room admin state, shared with the in-world card (which steps aside while the
   // grid is up): the admin's door switch + approve/deny dock in here instead of
@@ -458,11 +301,30 @@ export default function MeetingOverlay({
   // meetingSignals module). Ephemeral like the chat: owned for the meeting's life.
   const [rawSignals, setSignals] = useState(EMPTY_SIGNALS);
   const [reactOpen, setReactOpen] = useState(false);
+  // Does this server relay signals? An older backend drops them silently, so
+  // the first send arms a deadline for our own echo (pure nextSignalSupport).
+  // The rate limiter drops silently too: a probe sent soon after another send
+  // (possibly from the previous overlay, before a re-entry) proves nothing.
+  const [signalSupport, setSignalSupport] = useState<SignalSupport>("unknown");
+  const probeConclusive = useRef(true);
+  useEffect(() => {
+    if (signalSupport !== "pending") return;
+    const id = window.setTimeout(() => {
+      if (!probeConclusive.current) {
+        setSignalSupport((s) => nextSignalSupport(s, "inconclusive"));
+        return;
+      }
+      setSignalSupport((s) => nextSignalSupport(s, "deadline"));
+      setToast({ id: Date.now(), text: SIGNAL_UNCONFIRMED });
+    }, SIGNAL_ECHO_DEADLINE_MS);
+    return () => window.clearTimeout(id);
+  }, [signalSupport]);
   useEffect(() => {
     const net = sharedNet();
     const timers = new Set<number>();
     const off = net.on(SERVER_EVENTS.meetingSignal, (msg: MeetingSignalMessage) => {
       bus.emit(SERVER_EVENTS.meetingSignal, msg);
+      if (msg.id === selfId) setSignalSupport((s) => nextSignalSupport(s, "echo"));
       setSignals((prev) => applySignal(prev, msg));
       if (msg.signal.kind === "reaction") {
         // Expire after the float-up animation. Every burst lives BURST_MS and
@@ -486,9 +348,18 @@ export default function MeetingOverlay({
   // the same state when nothing changed).
   const live = pruneSignals(rawSignals, participants.map((p) => p.id));
   const myHand = handPosition(live, selfId);
-  const toggleHand = () => sharedNet().meetingSignal({ kind: "hand", raised: myHand === null });
+  const sendSignal = (signal: MeetingSignalPayload) => {
+    const now = Date.now();
+    // Only the send that opens a probe decides it; later sends while pending
+    // are within its deadline and so never quieter than it.
+    if (signalSupport !== "pending") probeConclusive.current = signalProbeConclusive(lastSignalSentAt, now);
+    lastSignalSentAt = now;
+    sharedNet().meetingSignal(signal);
+    setSignalSupport((s) => nextSignalSupport(s, "sent"));
+  };
+  const toggleHand = () => sendSignal({ kind: "hand", raised: myHand === null });
   const sendReaction = (reaction: MeetingReaction) => {
-    sharedNet().meetingSignal({ kind: "reaction", reaction });
+    sendSignal({ kind: "reaction", reaction });
     setReactOpen(false);
   };
 
@@ -585,30 +456,38 @@ export default function MeetingOverlay({
   const handMap = new Map(live.hands.map((h, i) => [h.id, i + 1]));
 
   return (
-    <motion.div
-      className={`meeting-overlay${closing ? " is-closing" : ""}`}
-      data-testid="meeting-overlay"
-      data-revealed={revealed}
-    >
+    <div className="meeting-overlay" data-testid="meeting-overlay" data-revealed={revealed} data-open={opened}>
       {/* The frozen room, SHARP, outside the portal: Phaser sleeps right after
-          capturing it, so this stands in for the zoomed room seamlessly while
-          the portal charges and opens. Gone on the way out, so the live
-          (waking, pulling-back) room shows around the closing portal. */}
-      {backdrop && !closing && (
-        <div className="portal-world" style={{ backgroundImage: `url(${backdrop})` }} />
-      )}
-      {!revealed && !reduced && (
+          copying it, so this stands in for the zoomed room seamlessly while
+          the portal charges and opens. Hidden by the window once open. */}
+      {backdrop && !opened && <CanvasSlot className="portal-world" canvas={backdrop} />}
+      {!opened && !reduced && (
         <div
           className="portal-vignette"
           style={{ "--px": `${start.x}px`, "--py": `${start.y}px` } as React.CSSProperties}
         />
       )}
       {revealed && (
-        <div className="meeting-portal-view" ref={portalView}>
-          <div
-            className="meeting-backdrop"
-            style={backdrop ? { backgroundImage: `url(${backdrop})` } : undefined}
-          />
+        <div
+          className={`meeting-portal-view${opened ? " is-open" : ""}`}
+          ref={portalView}
+          style={
+            opened
+              ? undefined
+              : ({
+                  left: win.left,
+                  top: win.top,
+                  width: win.size,
+                  height: win.size,
+                  transform: `scale(${win.fromScale})`,
+                  "--pw-x": `${win.innerX}px`,
+                  "--pw-y": `${win.innerY}px`,
+                  "--pw-w": `${viewport.w}px`,
+                  "--pw-h": `${viewport.h}px`,
+                } as React.CSSProperties)
+          }
+        >
+          <CanvasSlot className="meeting-backdrop" canvas={backdropBlur} />
         <motion.div
           className="meeting-stage"
           initial={{ opacity: 0 }}
@@ -689,7 +568,14 @@ export default function MeetingOverlay({
                 onClick={toggleHand}
                 aria-pressed={myHand !== null}
                 aria-label={myHand !== null ? "Lower hand" : "Raise hand"}
-                title={myHand !== null ? "Lower hand (H)" : "Raise hand (H)"}
+                title={
+                  signalSupport === "unsupported"
+                    ? SIGNAL_UNCONFIRMED
+                    : myHand !== null
+                      ? "Lower hand (H)"
+                      : "Raise hand (H)"
+                }
+                data-signals={signalSupport}
                 data-testid="meeting-hand-toggle"
               >
                 <Hand size={18} aria-hidden="true" />
@@ -701,7 +587,7 @@ export default function MeetingOverlay({
                   onClick={() => setReactOpen((o) => !o)}
                   aria-expanded={reactOpen}
                   aria-label="Send a reaction"
-                  title="React (R)"
+                  title={signalSupport === "unsupported" ? SIGNAL_UNCONFIRMED : "React (R)"}
                   data-testid="meeting-react-toggle"
                 >
                   <Smile size={18} aria-hidden="true" />
@@ -799,7 +685,6 @@ export default function MeetingOverlay({
           <div className="meeting-body" data-panel={panel ?? "none"}>
             <div className="meeting-grid-wrap">
               <MeetingGrid
-                intro={reduced ? undefined : { origins: origins ?? {}, delayMs: 240 }}
                 participants={participants}
                 selfId={selfId}
                 selfChar={selfChar}
@@ -996,11 +881,8 @@ export default function MeetingOverlay({
           </motion.div>
         </div>
       )}
-      {/* The ring rides the edge of the opening window, then fades once open;
-          on the way out it rides the closing edge back down into you. */}
-      {!reduced && ringVisible && (
-        <PortalRing x={ox} y={oy} radius={radius} charging={!revealed && !closing} fading={opened && !closing} />
-      )}
-    </motion.div>
+      {/* The ring charges at the seat, then bursts as the window opens. */}
+      {!reduced && !opened && <PortalRing x={start.x} y={start.y} bursting={revealed} />}
+    </div>
   );
 }

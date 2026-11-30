@@ -162,7 +162,10 @@ export type SuspendedResponse = z.infer<typeof suspendedResponseSchema>;
  * Details stay deliberately coarse: the wire never reflects credentials or
  * arbitrary database/server text. Validation identifies only the field and a
  * bounded reason, rate limiting carries a capped retry delay, and suspension
- * carries only its bounded expiry timestamp.
+ * carries only its bounded expiry timestamp. Sign-in distinguishes an unknown
+ * account (`account-not-found`, 404) from a wrong password for an existing one
+ * (`invalid-credentials`, 401); signup already reveals taken usernames, so the
+ * split discloses nothing new and the client can steer the user to sign up.
  */
 export const authFailureResponseSchema = z.union([
   z.strictObject({ error: z.literal("validation") }),
@@ -178,6 +181,7 @@ export const authFailureResponseSchema = z.union([
   }),
   z.strictObject({ error: z.literal("username-taken") }),
   z.strictObject({ error: z.literal("invalid-credentials") }),
+  z.strictObject({ error: z.literal("account-not-found") }),
   z.strictObject({
     error: z.literal("rate-limited"),
     retryAfterSeconds: z.number().int().min(1).max(Math.ceil(RATE_LIMITS.authWindowMs / 1000)),
