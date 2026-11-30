@@ -36,6 +36,7 @@ import {
 } from "./game/meetingUi";
 import { HANDOFF_IDLE, handoffReduce, type HandoffState } from "./game/portalHandoff";
 import { useReducedMotionConfig } from "./ui/reducedMotionBridge";
+import { warmLazy } from "./ui/warmLazy";
 import {
   CONNECTION_INITIAL,
   RECOVERED_NOTICE_MS,
@@ -54,8 +55,10 @@ import "./App.css";
 const GameCanvas = lazy(() => import("./game/GameCanvas"));
 // The meeting surface (motion + LiveKit React components) loads only when a
 // portal actually fires, keeping the entry chunk inside the bundle budget.
-const loadMeetingOverlay = () => import("./ui/MeetingOverlay");
-const MeetingOverlay = lazy(loadMeetingOverlay);
+// Warmed on sit / countdown, it then mounts in the SAME commit as portal-in:
+// a plain lazy() would suspend once and React 19 throttles that reveal by
+// ~300 ms, so the ring would only start charging after the camera punch-in.
+const { load: loadMeetingOverlay, Component: MeetingOverlay } = warmLazy(() => import("./ui/MeetingOverlay"));
 
 /** LiveKit transports used by the media sequencer (only the methods App calls). */
 interface MediaTransports {
