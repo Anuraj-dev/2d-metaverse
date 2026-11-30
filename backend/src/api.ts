@@ -103,7 +103,7 @@ async function presencePosition(
 }
 const authLimiter = rateLimit({
   windowMs: RATE_LIMITS.authWindowMs,
-  limit: RATE_LIMITS.authLimit,
+  limit: config.AUTH_RATE_LIMIT,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   handler: (request, response) => {

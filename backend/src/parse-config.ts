@@ -4,7 +4,7 @@
  * directly and feed it env fixtures without touching process.env.
  */
 import { z } from "zod";
-import { KNOCK_TIMEOUT_MS } from "@metaverse/shared";
+import { KNOCK_TIMEOUT_MS, RATE_LIMITS } from "@metaverse/shared";
 
 const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -46,7 +46,10 @@ const schema = z.object({
   // Room reclaim (PRD 14): how long a member whose session was replaced by a
   // fresh login (page reload) may walk from spawn back into their room without
   // knocking — and, if they were its admin, take adminship back.
-  ROOM_RECLAIM_MS: z.coerce.number().int().positive().finite().default(120_000)
+  ROOM_RECLAIM_MS: z.coerce.number().int().positive().finite().default(120_000),
+  // Per-IP signup/signin budget per auth window. Defaults to the shared limit;
+  // the CI E2E stack raises it because the whole suite signs up from one IP.
+  AUTH_RATE_LIMIT: z.coerce.number().int().positive().finite().default(RATE_LIMITS.authLimit)
 });
 
 type ParsedEnv = z.infer<typeof schema>;

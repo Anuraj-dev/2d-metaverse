@@ -134,6 +134,7 @@ describe("socket timing knobs", () => {
     expect(config.JOIN_TIMEOUT_MS).toBe(10_000);
     expect(config.LEAVE_GRACE_MS).toBe(4_000);
     expect(config.ROOM_RECLAIM_MS).toBe(120_000);
+    expect(config.AUTH_RATE_LIMIT).toBe(40);
   });
 
   it("accepts valid positive-integer overrides", () => {
@@ -161,4 +162,8 @@ describe("socket timing knobs", () => {
       expect(() => parseConfig({ ...devEnv, ROOM_RECLAIM_MS: value })).toThrowError(ConfigError);
     }
   );
+  it("accepts an AUTH_RATE_LIMIT override and rejects a non-positive one", () => {
+    expect(parseConfig({ ...devEnv, AUTH_RATE_LIMIT: "200" }).AUTH_RATE_LIMIT).toBe(200);
+    expect(() => parseConfig({ ...devEnv, AUTH_RATE_LIMIT: "0" })).toThrowError(ConfigError);
+  });
 });
