@@ -382,7 +382,7 @@ describe("MeetingOverlay", () => {
       expect(net.meetingSignal).toHaveBeenLastCalledWith({ kind: "hand", raised: false });
     });
 
-    it("says so when the server never echoes a signal (older backend), and recovers on an echo", () => {
+    it("reports an unechoed signal as unconfirmed, never as missing server support, and recovers on an echo", () => {
       vi.useFakeTimers();
       // After a quiet minute (no earlier send can hold the server's rate window).
       vi.setSystemTime(Date.now() + 60_000);
@@ -393,11 +393,18 @@ describe("MeetingOverlay", () => {
         fireEvent.keyDown(window, { key: "h" });
         expect(hand().getAttribute("data-signals")).toBe("pending");
         act(() => vi.advanceTimersByTime(4999));
-        expect(screen.queryByText("Hands and reactions aren't available on this server yet")).toBeNull();
+        expect(screen.queryByText("Couldn't confirm your hand or reaction reached the room")).toBeNull();
         act(() => vi.advanceTimersByTime(1));
         expect(hand().getAttribute("data-signals")).toBe("unsupported");
-        expect(screen.getByText("Hands and reactions aren't available on this server yet")).toBeTruthy();
-        expect(hand().getAttribute("title")).toBe("Raising a hand isn't available on this server yet");
+        // A reload resets the client's last-send time while the server's rate
+        // window lives on, so a throttled first send looks just like this:
+        // the copy may only say the signal went unconfirmed.
+        expect(screen.getByText("Couldn't confirm your hand or reaction reached the room")).toBeTruthy();
+        expect(screen.queryByText(/server/i)).toBeNull();
+        expect(hand().getAttribute("title")).toBe("Couldn't confirm your hand or reaction reached the room");
+        expect(screen.getByTestId("meeting-react-toggle").getAttribute("title")).toBe(
+          "Couldn't confirm your hand or reaction reached the room",
+        );
         // Sending again retries; the echo marks the server as relaying for good.
         fireEvent.click(hand());
         expect(net.meetingSignal).toHaveBeenLastCalledWith({ kind: "hand", raised: true });
@@ -418,7 +425,7 @@ describe("MeetingOverlay", () => {
         if (!handler) throw new Error("meeting-signal handler not registered");
         act(() => handler(msg));
       };
-      const warning = "Hands and reactions aren't available on this server yet";
+      const warning = "Couldn't confirm your hand or reaction reached the room";
       try {
         // First meeting: the server relays (echo), then the player leaves.
         const first = renderOverlay(true);
@@ -457,7 +464,7 @@ describe("MeetingOverlay", () => {
         deliverSignal({ roomId: "1", id: "me", name: "raja", signal: { kind: "hand", raised: true } });
         act(() => vi.advanceTimersByTime(10_000));
         expect(screen.getByTestId("meeting-hand-toggle").getAttribute("data-signals")).toBe("supported");
-        expect(screen.queryByText("Hands and reactions aren't available on this server yet")).toBeNull();
+        expect(screen.queryByText("Couldn't confirm your hand or reaction reached the room")).toBeNull();
       } finally {
         vi.useRealTimers();
       }

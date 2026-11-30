@@ -118,8 +118,10 @@ export function speakingSummary(names: readonly string[]): string | null {
  * only on the server's echo, so without this the controls look dead.
  *
  * A relaying server also drops signals silently once the player is over its
- * rate limit, so a missing echo proves "no relay" only for a probe the limiter
- * cannot have dropped (see signalProbeConclusive).
+ * rate limit, so a missing echo counts only for a probe the limiter cannot
+ * have dropped (see signalProbeConclusive). Even then the client's last-send
+ * time does not survive a reload while the server's window does, so the UI
+ * reports "unsupported" as "unconfirmed", never as a missing server feature.
  *
  *  - unknown:     nothing sent yet, or the last probe proved nothing;
  *  - pending:     sent, waiting for our own echo (the caller arms a deadline);

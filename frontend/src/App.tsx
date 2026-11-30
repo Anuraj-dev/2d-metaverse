@@ -369,12 +369,18 @@ export default function App() {
       });
       bus.emit("stage-audience", { active: false });
     });
+    // Seat intent: bumped by every sit and every local stand. A seat job that
+    // was still waiting (queued, or on worldAudio.stop()) when the player stood
+    // finds its intent stale and never starts the room join.
+    let seatIntent = 0;
     const offSeat = net.on(
       "seat-update",
       (p: { roomId: string; playerId: string | null }) => {
         if (p.playerId && p.playerId === selfId) {
+          const intent = ++seatIntent;
           transition(async () => {
             await worldAudio.stop();
+            if (intent !== seatIntent) return;
             await roomVideo.join(p.roomId);
           });
         }
@@ -384,6 +390,7 @@ export default function App() {
     // pending Retry, may publish after Leave) and then leaves in order on the
     // queue, so the disconnect still lands before any later join.
     const offStood = bus.on("stood", () => {
+      seatIntent += 1;
       roomVideo.abandon();
       transition(() => roomVideo.leave());
     });
