@@ -1797,7 +1797,12 @@ export default class WorldScene extends Phaser.Scene {
    */
   private portalOut() {
     this.cinematic = cancelPortal(this.cinematic);
-    if (this.scene.isSleeping()) this.scene.wake();
+    // ALWAYS queue the wake, never gate it on isSleeping(). Phaser applies
+    // scene.sleep()/wake() on its next update, in FIFO order: when Phase A has
+    // just queued its sleep, the scene still reads as awake here. A skipped
+    // wake would let that sleep land after the overlay is gone, freezing the
+    // world. Waking an awake scene is a no-op (nothing listens for WAKE).
+    this.scene.wake();
     const cam = this.cameras.main;
     cam.resetFX();
     cam.zoomEffect.reset();
