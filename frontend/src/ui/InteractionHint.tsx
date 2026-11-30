@@ -47,10 +47,22 @@ export default function InteractionHint() {
   }, []);
 
   if (!hint) return null;
+  // "Press E to sit" renders as a keycap prompt: [E] to sit. The full sentence
+  // stays the accessible name.
+  const keyed = /^Press (\w) (.*)$/.exec(hint);
   return (
-    <div className="interact-hint">
-      <Keyboard className="interact-hint-icon" size={15} aria-hidden="true" />
-      {hint}
+    <div className="interact-hint" role="status" aria-label={hint}>
+      {keyed ? (
+        <>
+          <kbd className="interact-hint-key" aria-hidden="true">{keyed[1]}</kbd>
+          <span aria-hidden="true">{keyed[2]}</span>
+        </>
+      ) : (
+        <>
+          <Keyboard className="interact-hint-icon" size={15} aria-hidden="true" />
+          {hint}
+        </>
+      )}
     </div>
   );
 }

@@ -1,16 +1,10 @@
 import KnockStatus from "./KnockStatus";
-import RoomAdminPanel from "./RoomAdminPanel";
 
 /**
- * Bundles the room knock/admin HUD (PRD 14) into one lazy chunk so its code (and
- * the pure `roomAccess` view model) stays out of the entry bundle. Both children
- * render null until relevant, so mounting them together is free.
+ * The requester side of room access (PRD 14) as one lazy chunk: the cancelable
+ * "Knocking…" card + denial feedback. The admin side (`RoomAdminPanel`) lives in
+ * App's top-centre HUD stack so it can never overlap the room toast/countdown.
  */
 export default function RoomAccessLayer() {
-  return (
-    <>
-      <KnockStatus />
-      <RoomAdminPanel />
-    </>
-  );
+  return <KnockStatus />;
 }

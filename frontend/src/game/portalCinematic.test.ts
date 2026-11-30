@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CINEMATIC_IDLE,
   beginPortal,
@@ -6,6 +6,7 @@ import {
   finishPortal,
   runPortalCinematic,
   shouldCapture,
+  startPortalZoom,
   type CinematicRef,
   type PortalCinematic,
   type PortalCinematicEffects,
@@ -253,5 +254,65 @@ describe("runPortalCinematic (Phase A sequence wiring)", () => {
     h.snapshotLands("second-frame");
     expect(h.calls.emits).toEqual(["second-frame"]);
     expect(h.calls.sleeps).toBe(1);
+  });
+});
+
+/**
+ * A camera double with Phaser's zoom-effect rule: a non-forced zoomTo while a
+ * zoom is running is ignored (its callback never fires); a forced one replaces
+ * the running zoom. `finish()` lands the active zoom at progress 1.
+ */
+function fakeCamera() {
+  let active: ((camera: unknown, progress: number) => void) | null = null;
+  const cam = {
+    zoom: 1,
+    setZoom: vi.fn((z: number) => {
+      cam.zoom = z;
+    }),
+    zoomTo: vi.fn(
+      (_zoom: number, _ms: number, _ease: string, force: boolean, cb: (camera: unknown, progress: number) => void) => {
+        if (!force && active) return;
+        active = cb;
+      },
+    ),
+    finish: () => {
+      const cb = active;
+      active = null;
+      cb?.(cam, 1);
+    },
+  };
+  return cam;
+}
+
+describe("startPortalZoom (Phase A punch-in)", () => {
+  it("completes even when a portal-out pull-back zoom is still running (rejoin mid-exit)", () => {
+    const cam = fakeCamera();
+    // portalOut's pull-back zoom is in flight…
+    cam.zoomTo(1, 600, "Cubic.easeOut", true, () => {});
+    const done = vi.fn();
+    // …and the player sits back down: the entrance zoom must take over.
+    startPortalZoom(cam, 2.4, 700, false, done);
+    cam.finish();
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("only completes at the zoom's peak", () => {
+    const cam = fakeCamera();
+    const done = vi.fn();
+    startPortalZoom(cam, 2.4, 700, false, done);
+    const cb = cam.zoomTo.mock.calls[0]?.[4];
+    cb?.(cam, 0.5);
+    expect(done).not.toHaveBeenCalled();
+    cb?.(cam, 1);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("reduced motion cuts to the peak and completes synchronously", () => {
+    const cam = fakeCamera();
+    const done = vi.fn();
+    startPortalZoom(cam, 2.4, 700, true, done);
+    expect(cam.setZoom).toHaveBeenCalledWith(2.4);
+    expect(cam.zoomTo).not.toHaveBeenCalled();
+    expect(done).toHaveBeenCalledTimes(1);
   });
 });

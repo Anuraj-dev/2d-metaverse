@@ -10,6 +10,7 @@ import { issueToken } from "../../src/auth.js";
 import { getGeometryManifest } from "../../src/geometry.js";
 import { pool } from "../../src/db.js";
 import { migrate } from "../../src/migrate.js";
+import { PROXIMITY_TOLERANCE_TILES, insideRoom, nearRoomDoor } from "../../src/proximity.js";
 import { hashSecret } from "../../src/password.js";
 import { redis } from "../../src/redis.js";
 import { seed } from "../../src/seed.js";
@@ -212,6 +213,61 @@ export function walkToDoor(socket: ClientSocket, roomId: string): void {
  */
 export async function walkToSeat(socket: ClientSocket, roomId: string, seatId: number): Promise<void> {
   const { x, y } = seatCenter(roomId, seatId);
+  await sleep(250);
+  socket.emit("move", { x, y, dir: "down" });
+}
+
+/**
+ * Step an admitted `socket` from its door anchor two tiles INTO the room's
+ * interior (towards the room centre) without sitting — the server counts a
+ * player as standing "in the room" for the meeting trigger only once their
+ * anchor is inside the interior. Same settle delay as `walkToSeat`.
+ */
+export async function walkInside(socket: ClientSocket, roomId: string): Promise<void> {
+  const manifest = getGeometryManifest();
+  const room = manifest.rooms.find((r) => r.roomId === roomId);
+  if (!room) throw new Error(`no interior geometry for room ${roomId}`);
+  const door = doorCenter(roomId);
+  const inward = room.y + room.height / 2 > door.y ? 1 : -1;
+  await sleep(250);
+  socket.emit("move", { x: door.x, y: door.y + inward * 2 * manifest.tile.size, dir: inward > 0 ? "down" : "up" });
+}
+
+/**
+ * A point on the door's inward axis that is still within knock range of the
+ * door AND on the requested side of the interior threshold (`inside` true: the
+ * anchor already counts as standing in the room; false: it is in the doorway /
+ * just outside). Derived from the same pure predicates the server uses, so it
+ * follows a regenerated campus.
+ */
+function thresholdPoint(roomId: string, inside: boolean): { x: number; y: number } {
+  const manifest = getGeometryManifest();
+  const room = manifest.rooms.find((r) => r.roomId === roomId);
+  if (!room) throw new Error(`no interior geometry for room ${roomId}`);
+  const door = doorCenter(roomId);
+  const inward = room.y + room.height / 2 > door.y ? 1 : -1;
+  const tolerance = PROXIMITY_TOLERANCE_TILES * manifest.tile.size;
+  // Walk from well outside to well inside; the first point on the wanted side
+  // that is still knock-range of the door wins (inside) / the last one (outside).
+  let found: { x: number; y: number } | undefined;
+  for (let step = -2 * manifest.tile.size; step <= 2 * manifest.tile.size; step += 1) {
+    const point = { x: door.x, y: door.y + inward * step };
+    if (!nearRoomDoor(point, manifest.doors, roomId, tolerance)) continue;
+    if (insideRoom(point, manifest.rooms, roomId) !== inside) continue;
+    found = point;
+    if (inside) break;
+  }
+  if (!found) throw new Error(`no ${inside ? "inside" : "doorway"} knock point for room ${roomId}`);
+  return found;
+}
+
+/**
+ * Step `socket` (already anchored at the door) across the room's interior
+ * threshold while staying in knock range of the door — `inside` true lands just
+ * within the interior, false just outside it. Same settle delay as `walkToSeat`.
+ */
+export async function stepAcrossThreshold(socket: ClientSocket, roomId: string, inside: boolean): Promise<void> {
+  const { x, y } = thresholdPoint(roomId, inside);
   await sleep(250);
   socket.emit("move", { x, y, dir: "down" });
 }

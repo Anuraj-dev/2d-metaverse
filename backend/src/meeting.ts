@@ -22,7 +22,9 @@ export type MeetingCancelReason = (typeof MEETING_CANCEL_REASONS)[number];
 
 /**
  * A room's derived occupancy at the moment just AFTER an event applied.
- * `occupants` = players whose socket is in the room channel (the room zone);
+ * `occupants` = players in the room zone: room-channel members whose
+ * authoritative position is inside the room's interior (an admitted player
+ * still at the door, or one who wandered back out to it, does not block);
  * `seated` = players holding one of the room's seats. A seated player whose
  * socket dropped inside the reconnect grace window appears in `seated` but
  * not `occupants` — the predicate tolerates that on purpose.
@@ -42,6 +44,12 @@ export type MeetingEvent =
   | { type: "stand"; playerId: string }
   | { type: "enter"; playerId: string }
   | { type: "leave"; playerId: string }
+  /**
+   * A room-channel member crossed the room's interior boundary (walked in from
+   * the doorway, or back out to it) — the snapshot's occupant set changed
+   * without anyone entering/leaving the channel. Re-checks the predicate.
+   */
+  | { type: "zone-change"; playerId: string }
   | { type: "countdown-elapsed" };
 
 export type MeetingEffect =
@@ -88,6 +96,7 @@ export function meetingTransition(
           if (allSeated(snapshot)) return stay(state);
           return { state: IDLE_MEETING, effects: [{ type: "countdown-canceled", reason: "stand" }] };
         case "enter":
+        case "zone-change":
           if (allSeated(snapshot)) return stay(state);
           return { state: IDLE_MEETING, effects: [{ type: "countdown-canceled", reason: "unseated-entry" }] };
         case "leave":
@@ -131,6 +140,7 @@ export function meetingTransition(
           return { state: { phase: "active", participants }, effects };
         }
         case "enter":
+        case "zone-change":
         case "countdown-elapsed":
           return stay(state);
       }
@@ -138,4 +148,26 @@ export function meetingTransition(
       return stay(state);
     }
   }
+}
+
+/**
+ * Who receives an in-meeting relay (chat line / reaction / raised hand) from
+ * `senderId`, decided at delivery time. Empty unless the meeting is live, the
+ * sender is a participant AND still in the room, and the originating session is
+ * still the sender's current one (a replaced or departed session's queued line
+ * is dropped). Each recipient must be a participant currently in the room — a
+ * participant id whose live session moved elsewhere (e.g. a fresh login that
+ * respawned in the world) must never receive the meeting's traffic — and not in
+ * a block relation with the sender.
+ */
+export function meetingRelayRecipients(
+  state: MeetingState,
+  senderId: string,
+  senderSessionCurrent: boolean,
+  inRoom: (playerId: string) => boolean,
+  canDeliver: (senderId: string, recipientId: string) => boolean,
+): string[] {
+  if (state.phase !== "active" || !senderSessionCurrent) return [];
+  if (!state.participants.includes(senderId) || !inRoom(senderId)) return [];
+  return state.participants.filter((playerId) => inRoom(playerId) && canDeliver(senderId, playerId));
 }

@@ -135,6 +135,33 @@ A countdown appears; if everyone stays seated it starts automatically. A late ar
 place. Standing up (or disconnecting past a grace window) leaves the meeting; the last person leaving ends
 it.
 
+Inside, the top bar names the room and shows the elapsed time and who is there; the side panel has
+**Chat** (meeting-only, gone when it ends) and **People** (everyone, with You/Admin tags). Click a tile to
+spotlight it, click again to unpin. The room admin keeps their door switch and approve/deny prompts in the
+meeting's top bar and People tab, so knocks never cover the grid. In `npm run dev` (mock mode) sitting in any
+room seat plays a demo meeting.
+
+In a meeting you can **raise your hand** (H; others see a numbered badge and a queue in People), send a
+**reaction** (R, then 1–5: thumbs up, heart, haha, celebrate, fire) and switch to **speaker view** (L) where
+whoever is talking gets the big tile. **Who is speaking** is always visible: a pulsing green frame on their
+tile, "Aanya is speaking" in the top bar, and in the world a sound-bar badge above their name. Hands are
+not remembered for people who join later.
+
+Sitting down with others plays the portal: the camera zooms into the table, a glowing portal charges at
+your seat, then opens across the screen onto the meeting with each person's tile flying out from where they
+sat; leaving closes the portal back down into you as the camera pulls back out into the room. If a meeting isn't
+starting, a card tells you who is still standing ("waiting for Diego to sit"). People who were let in but
+are still at the door no longer block a meeting. Every room door has a live plate (room number, seats,
+and whether it's empty, knock-to-enter, open, full or in a meeting), and the campus map numbers each room.
+
+**Devices and reliability:** Settings → "Mic, camera & speaker" lets you pick each device (remembered on
+this computer, applied instantly even mid-meeting), see your mic level, preview your camera and play a
+test sound. The "Meeting starting" card shows whether your mic and camera are on, with one-tap toggles. In
+a meeting, a banner says when audio/video is connecting or reconnecting, and offers Retry if it gave up
+(chat, hands and reactions keep working). While you're on another tab, knocks on your room, raised hands,
+your meeting starting, whispers and chat show in the tab title (most urgent first) and, if you allowed
+desktop alerts, as notifications.
+
 **Status & caveats:** Live. All start/join/leave/end rules live in exactly one pure state machine,
 `backend/src/meeting.ts` (exhaustively tested in `backend/test/meeting.test.ts`) — never re-derived in
 socket handlers or frontend. `backend/src/meeting-manager.ts` is the side-effect shell (countdown timers,

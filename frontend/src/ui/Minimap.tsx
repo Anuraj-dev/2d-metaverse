@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { bus } from "../game/eventBus";
-import { areaLabels } from "../game/mapView";
+import { placedAreaLabels } from "../game/mapView";
 import { fitScale } from "./minimapScale";
 import type { TerrainInfo } from "./minimapTerrain";
 
@@ -150,7 +150,8 @@ export default function Minimap() {
     ctx.font = `${Math.round(9 / scale)}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    for (const label of areaLabels(info.areas ?? [])) {
+    // Hostel names sit outside their rooms (no collisions with neighbours).
+    for (const label of placedAreaLabels(info.areas ?? [], 8 / scale)) {
       ctx.strokeText(label.name, label.cx, label.cy);
       ctx.fillText(label.name, label.cx, label.cy);
     }

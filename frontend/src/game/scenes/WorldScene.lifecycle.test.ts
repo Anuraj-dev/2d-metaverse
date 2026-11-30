@@ -67,6 +67,7 @@ class FakeNet implements Net {
   sit(): void {}
   stand(): void {}
   meetingChat(): void {}
+  meetingSignal(): void {}
   boardSit(): void {}
   boardStand(): void {}
   boardAccept(): void {}

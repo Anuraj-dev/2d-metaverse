@@ -23,7 +23,7 @@
  * from is comfortably inside the padded rect. It stays anti-spoof, not anti-lag:
  * a player standing across the map is nowhere near the padded rect.
  */
-import type { GeometryDoor, GeometrySeat } from "@metaverse/shared";
+import type { GeometryDoor, GeometryRoom, GeometrySeat } from "@metaverse/shared";
 
 /** The server's authoritative last-accepted position for a player, in world px. */
 export interface AnchorPoint {
@@ -92,4 +92,47 @@ export function nearSeat(
     { x: seat.x, y: seat.y, width: tileSize, height: tileSize },
     tolerancePx,
   );
+}
+
+/**
+ * The client tests room membership at the avatar's FOOT point — 8px below the
+ * sprite position it sends (`frontend/src/game/scenes/WorldScene.ts`
+ * `checkZones`/`checkRoomMembership`). Mirrored here so "inside the room" means
+ * the same thing on both sides.
+ */
+export const FOOT_OFFSET_PX = 8;
+
+/**
+ * Whether a player's authoritative anchor stands inside `roomId`'s interior
+ * (its `roomBounds` rect) — NOT the doorway and not outside. This is what "in
+ * the room zone" means for the meeting trigger: being admitted to a room's
+ * channel (approved knock, open door) does not make you an occupant until you
+ * actually walk in. Returns null when the room has no interior geometry, so the
+ * caller can fall back to channel membership (fail-open to the old behaviour).
+ */
+export function insideRoom(
+  anchor: AnchorPoint,
+  rooms: readonly GeometryRoom[],
+  roomId: string,
+): boolean | null {
+  const room = rooms.find((r) => r.roomId === roomId);
+  if (!room) return null;
+  return pointNearRect(anchor.x, anchor.y + FOOT_OFFSET_PX, room, 0);
+}
+
+/**
+ * The interior flag a room member's movement tracking must start from at the
+ * moment they are admitted: whether their authoritative anchor is ALREADY
+ * inside the interior (an open door lets a visitor walk in before asynchronous
+ * admission completes). Seeding from the anchor — rather than leaving the flag
+ * unset, which the move handler reads as "outside" — guarantees their first
+ * crossing back out to the doorway is detected as a zone change. Null when
+ * there is no anchor or no interior geometry (the flag stays unset).
+ */
+export function admissionInteriorFlag(
+  anchor: AnchorPoint | undefined,
+  rooms: readonly GeometryRoom[],
+  roomId: string,
+): boolean | null {
+  return anchor ? insideRoom(anchor, rooms, roomId) : null;
 }

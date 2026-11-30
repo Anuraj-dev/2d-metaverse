@@ -22,6 +22,7 @@ import {
   KNOCK_RESULTS,
   LIMITS,
   MEETING_CANCEL_REASONS,
+  MEETING_REACTIONS,
   MOVEMENT_REJECTIONS,
   SEAT_DENY_REASONS,
 } from "./constants.js";
@@ -122,6 +123,18 @@ export const meetingChatSchema = z.strictObject({
   text: z.string().trim().min(1).max(LIMITS.chatTextMax),
 });
 export type MeetingChatPayload = z.infer<typeof meetingChatSchema>;
+
+/**
+ * A lightweight in-meeting signal: a reaction from the fixed set, or raising /
+ * lowering your hand. Like meeting chat, the server derives the meeting from the
+ * sender's room + live participant set and relays per participant; it keeps no
+ * state (a latecomer does not see hands raised before they arrived).
+ */
+export const meetingSignalSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("reaction"), reaction: z.enum(MEETING_REACTIONS) }),
+  z.strictObject({ kind: z.literal("hand"), raised: z.boolean() }),
+]);
+export type MeetingSignalPayload = z.infer<typeof meetingSignalSchema>;
 
 /* ----------------------- client → server: board games ---------------------- */
 /* Strict contracts (new; no legacy payloads). The board rules themselves live in
@@ -372,6 +385,15 @@ export const meetingChatMessageSchema = z.strictObject({
 });
 export type MeetingChatMessage = z.infer<typeof meetingChatMessageSchema>;
 
+/** A relayed meeting signal, stamped with the sender (sender included in the fan-out). */
+export const meetingSignalMessageSchema = z.strictObject({
+  roomId: z.string(),
+  id: z.string(),
+  name: z.string(),
+  signal: meetingSignalSchema,
+});
+export type MeetingSignalMessage = z.infer<typeof meetingSignalMessageSchema>;
+
 /* ---------------------- server → client: board games ----------------------- */
 /* The authoritative match snapshot the server broadcasts on every transition
  * (seat change, offer, accept, move, forfeit, end). Mirrors the pure `BoardState`
@@ -459,6 +481,7 @@ export interface ClientToServerEvents {
   "seat-sit": (payload: SeatSitPayload) => void;
   "seat-stand": () => void;
   "meeting-chat": (payload: MeetingChatPayload) => void;
+  "meeting-signal": (payload: MeetingSignalPayload) => void;
   "board-sit": (payload: BoardSitPayload) => void;
   "board-stand": () => void;
   "board-accept": (payload: BoardAcceptPayload) => void;
@@ -490,6 +513,7 @@ export interface ServerToClientEvents {
   "meeting-participant-joined": (payload: MeetingParticipantJoinedPayload) => void;
   "meeting-participant-left": (payload: MeetingParticipantLeftPayload) => void;
   "meeting-chat": (payload: MeetingChatMessage) => void;
+  "meeting-signal": (payload: MeetingSignalMessage) => void;
   "board-update": (payload: BoardUpdatePayload) => void;
   "board-error": (payload: BoardErrorPayload) => void;
   "presence-snapshot": (payload: PresenceSnapshot) => void;

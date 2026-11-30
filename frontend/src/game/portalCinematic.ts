@@ -133,3 +133,44 @@ export function runPortalCinematic(ref: CinematicRef, effects: PortalCinematicEf
     effects.captureSnapshot((image) => finish(image));
   });
 }
+
+/**
+ * The slice of a Phaser camera the Phase A punch-in needs (structurally typed,
+ * so this module stays Phaser-free).
+ */
+export interface PortalZoomCamera {
+  setZoom(zoom: number): unknown;
+  zoomTo(
+    zoom: number,
+    duration: number,
+    ease: string,
+    force: boolean,
+    callback: (camera: unknown, progress: number) => void,
+  ): unknown;
+}
+
+/**
+ * Start the Phase A camera punch-in and call `onComplete` once it peaks.
+ *
+ * The zoom is FORCED: a player who sits back into a running meeting during the
+ * portal-out pull-back would otherwise hit Phaser's "zoom already running"
+ * early return — the entrance zoom never starts, its completion never fires,
+ * and Phase A never releases the media queue. Forcing interrupts the exit zoom.
+ * Reduced motion cuts straight to the peak and completes synchronously.
+ */
+export function startPortalZoom(
+  cam: PortalZoomCamera,
+  zoom: number,
+  durationMs: number,
+  reduced: boolean,
+  onComplete: () => void,
+): void {
+  if (reduced) {
+    cam.setZoom(zoom);
+    onComplete();
+    return;
+  }
+  cam.zoomTo(zoom, durationMs, "Sine.easeIn", true, (_camera, progress) => {
+    if (progress === 1) onComplete();
+  });
+}

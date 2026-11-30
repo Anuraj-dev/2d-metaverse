@@ -11,6 +11,8 @@ import {
   joinSchema,
   meetingChatMessageSchema,
   meetingChatSchema,
+  meetingSignalMessageSchema,
+  meetingSignalSchema,
   meetingCountdownCanceledSchema,
   meetingCountdownSchema,
   meetingEndedSchema,
@@ -32,7 +34,7 @@ import {
   socketAuthSchema,
   whisperSchema,
 } from "./socket.js";
-import { BOARD_MOVE_REJECTIONS, CHAT_COOLDOWN_SCOPES, LIMITS, MEETING_CANCEL_REASONS } from "./constants.js";
+import { BOARD_MOVE_REJECTIONS, CHAT_COOLDOWN_SCOPES, LIMITS, MEETING_CANCEL_REASONS, MEETING_REACTIONS } from "./constants.js";
 
 describe("socket handshake auth", () => {
   it("accepts a non-empty token", () => {
@@ -398,5 +400,33 @@ describe("board-game server → client shapes", () => {
       expect(boardErrorSchema.safeParse({ tableId: "ttt-1", reason }).success).toBe(true);
     }
     expect(boardErrorSchema.safeParse({ tableId: "ttt-1", reason: "meh" }).success).toBe(false);
+  });
+});
+
+describe("meeting signals (reactions + raised hands)", () => {
+  it.each([
+    [{ kind: "reaction", reaction: "heart" }, true],
+    [{ kind: "reaction", reaction: "thumbs-up" }, true],
+    [{ kind: "hand", raised: true }, true],
+    [{ kind: "hand", raised: false }, true],
+    [{ kind: "reaction", reaction: "poop" }, false],
+    [{ kind: "reaction" }, false],
+    [{ kind: "hand", raised: "yes" }, false],
+    [{ kind: "hand", raised: true, roomId: "1" }, false],
+    [{ kind: "wave" }, false],
+    [{}, false],
+  ])("client payload %j → %s", (payload, ok) => {
+    expect(meetingSignalSchema.safeParse(payload).success).toBe(ok);
+  });
+
+  it("relayed message carries the sender and the signal", () => {
+    const msg = { roomId: "1", id: "p1", name: "alice", signal: { kind: "hand", raised: true } };
+    expect(meetingSignalMessageSchema.safeParse(msg).success).toBe(true);
+    expect(meetingSignalMessageSchema.safeParse({ ...msg, extra: 1 }).success).toBe(false);
+    expect(meetingSignalMessageSchema.safeParse({ ...msg, signal: { kind: "hand" } }).success).toBe(false);
+  });
+
+  it("every reaction id is a plain kebab-case id (no glyphs on the wire)", () => {
+    for (const r of MEETING_REACTIONS) expect(r).toMatch(/^[a-z]+(-[a-z]+)*$/);
   });
 });

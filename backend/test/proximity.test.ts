@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { GeometryDoor, GeometrySeat } from "@metaverse/shared";
+import type { GeometryDoor, GeometryRoom, GeometrySeat } from "@metaverse/shared";
 import {
+  FOOT_OFFSET_PX,
   PROXIMITY_TOLERANCE_TILES,
+  admissionInteriorFlag,
+  insideRoom,
   nearRoomDoor,
   nearSeat,
   pointNearRect,
@@ -74,5 +77,39 @@ describe("nearSeat — private-seat proximity", () => {
   ];
   it.each(cases)("%s", (_label, x, y, expected) => {
     expect(nearSeat({ x, y }, SEAT_4_0, TILE, TOL)).toBe(expected);
+  });
+});
+
+describe("insideRoom — meeting occupancy is the room interior, not the channel", () => {
+  // Room 3 (the 12-seat hostel room) interior, door on its north wall at y=1600.
+  const ROOMS: GeometryRoom[] = [{ roomId: "3", x: 176, y: 1616, width: 240, height: 144 }];
+  it.each([
+    { name: "seated at a chair", x: 216, y: 1656, out: true },
+    { name: "standing in the doorway (foot above the interior)", x: 288, y: 1600, out: false },
+    { name: "foot just over the threshold", x: 288, y: 1616 - FOOT_OFFSET_PX, out: true },
+    { name: "foot one px short of the threshold", x: 288, y: 1616 - FOOT_OFFSET_PX - 1, out: false },
+    { name: "out on the forecourt", x: 288, y: 1500, out: false },
+    { name: "far corner, inclusive edge", x: 416, y: 1760 - FOOT_OFFSET_PX, out: true },
+  ])("$name → $out", ({ x, y, out }) => {
+    expect(insideRoom({ x, y }, ROOMS, "3")).toBe(out);
+  });
+  it("returns null for a room with no interior geometry (caller falls back)", () => {
+    expect(insideRoom({ x: 0, y: 0 }, ROOMS, "9")).toBeNull();
+  });
+});
+
+describe("admissionInteriorFlag — seed the interior flag at admission", () => {
+  const ROOMS: GeometryRoom[] = [{ roomId: "3", x: 176, y: 1616, width: 240, height: 144 }];
+  it.each([
+    // Walked in through the open door before admission ran: the flag must start
+    // true so the first move back out to the doorway is a zone change.
+    { name: "already inside when admitted", anchor: { x: 216, y: 1656 }, out: true },
+    { name: "still in the doorway when admitted", anchor: { x: 288, y: 1600 }, out: false },
+    { name: "no anchor yet", anchor: undefined, out: null },
+  ])("$name → $out", ({ anchor, out }) => {
+    expect(admissionInteriorFlag(anchor, ROOMS, "3")).toBe(out);
+  });
+  it("is null for a room with no interior geometry", () => {
+    expect(admissionInteriorFlag({ x: 216, y: 1656 }, ROOMS, "9")).toBeNull();
   });
 });

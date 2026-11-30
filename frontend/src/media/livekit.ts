@@ -6,7 +6,7 @@
  */
 // `livekit-client` is loaded dynamically (only when audio/video is actually used)
 // so it stays out of the initial bundle. Types are erased type-only imports.
-import type { Room as LKRoom, ScreenShareCaptureOptions } from "livekit-client";
+import type { Room as LKRoom, RoomOptions, ScreenShareCaptureOptions } from "livekit-client";
 import { serverBase, authToken } from "../net/auth";
 import { bus } from "../game/eventBus";
 import {
@@ -24,6 +24,8 @@ import {
 } from "./mediaLogic";
 import { speakingState } from "./speakingState";
 import { getMediaPrefs } from "./mediaPrefs";
+import { getDevicePrefs, subscribeDevicePrefs, type DeviceKind } from "./devicePrefs";
+import type { MeetingMediaStatus } from "./mediaStatus";
 import {
   INITIAL_PUBLICATION,
   classifyMediaError,
@@ -100,6 +102,38 @@ async function fetchToken(
 type LKModule = Pick<typeof import("livekit-client"), "RoomEvent" | "Track">;
 
 /**
+ * Room options honouring the player's chosen devices (media/devicePrefs):
+ * voice processing on for speech, plus the saved mic/camera/speaker ids when
+ * set (absent → browser default). Read at room creation; later changes are
+ * pushed into live rooms via `switchActiveDevice` (see the bottom of the file).
+ */
+function roomOptions(voice: boolean): RoomOptions {
+  const d = getDevicePrefs();
+  const options: RoomOptions = {};
+  if (voice) {
+    options.audioCaptureDefaults = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      ...(d.audioinput ? { deviceId: d.audioinput } : {}),
+    };
+    if (d.videoinput) options.videoCaptureDefaults = { deviceId: d.videoinput };
+  }
+  if (d.audiooutput) options.audioOutput = { deviceId: d.audiooutput };
+  return options;
+}
+
+/** Switch a live room to a newly chosen device; failures are non-fatal. */
+async function switchDevice(room: LKRoom | null, kind: DeviceKind, id: string | undefined): Promise<void> {
+  if (!room) return;
+  try {
+    await room.switchActiveDevice(kind, id ?? "default");
+  } catch (e) {
+    console.warn(`Switching ${kind} failed:`, e);
+  }
+}
+
+/**
  * Where routed tracks land — each room class supplies its own containers.
  * `trackSid` tells apart one participant's audio tracks (meeting mic vs shared
  * screen audio); sinks that only ever see one audio track per peer ignore it.
@@ -159,6 +193,10 @@ function wireTrackRouting(
 /* ----------------------------- World audio ----------------------------- */
 class WorldAudio {
   private room: LKRoom | null = null;
+  /** Push a newly chosen device into the live proximity-voice room. */
+  switchDevice(kind: DeviceKind, id: string | undefined): Promise<void> {
+    return switchDevice(this.room, kind, id);
+  }
   private audioEls = new Map<string, HTMLAudioElement>();
   private selfId = "";
   private offPositions?: () => void;
@@ -181,13 +219,7 @@ class WorldAudio {
     try {
       const { token, url } = await fetchToken(worldRoomName(spaceId));
       const { Room, RoomEvent, Track } = await import("livekit-client");
-      const room = new Room({
-        audioCaptureDefaults: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      const room = new Room(roomOptions(true));
       this.room = room;
       wireTrackRouting(room, { RoomEvent, Track }, "world-audio", {
         surfaceVideo: () => {},
@@ -314,6 +346,47 @@ const SCREEN_CAPTURE: ScreenShareCaptureOptions = {
 
 class RoomVideo {
   private room: LKRoom | null = null;
+  /** Push a newly chosen device into the live meeting room. */
+  switchDevice(kind: DeviceKind, id: string | undefined): Promise<void> {
+    return switchDevice(this.room, kind, id);
+  }
+
+  /* ---- Media connection status (shown in the meeting bar) ---- */
+  private status: MeetingMediaStatus = "idle";
+  private statusListeners = new Set<() => void>();
+  /**
+   * The meeting room media is currently wanted for: set by join(), cleared by
+   * leave(). Retry reconnects only while it is set, so a retry that runs after
+   * the player left (stood up / left the room) is a no-op.
+   */
+  private wantedRoomId: string | null = null;
+  /**
+   * Join-attempt generation: every join() mints one and leave() advances it,
+   * so a join whose token fetch or connect was still in flight when the player
+   * left can never go on to connect, report "connected", or publish media.
+   */
+  private attempt = 0;
+  getStatus = (): MeetingMediaStatus => this.status;
+  onStatusChanged = (cb: () => void): (() => void) => {
+    this.statusListeners.add(cb);
+    return () => this.statusListeners.delete(cb);
+  };
+  private setStatus(next: MeetingMediaStatus) {
+    if (this.status === next) return;
+    this.status = next;
+    this.statusListeners.forEach((cb) => cb());
+  }
+  /**
+   * Tear down and reconnect to the current meeting room (the "Retry" action).
+   * Callers run it on App's media queue (`meeting-media-retry`), so it is
+   * ordered with seat/stand/room transitions; after a leave it is a no-op.
+   */
+  async retry(): Promise<void> {
+    const roomId = this.wantedRoomId;
+    if (!roomId) return;
+    await this.leave();
+    await this.join(roomId);
+  }
   private roomListeners = new Set<() => void>();
   private shareListeners = new Set<() => void>();
   // Keyed by trackSid: a presenter has both a mic and a screen-share audio
@@ -358,18 +431,18 @@ class RoomVideo {
 
   async join(roomId: string) {
     if (this.room) return;
+    const attempt = ++this.attempt;
+    const current = () => attempt === this.attempt;
+    this.wantedRoomId = roomId;
+    this.setStatus("connecting");
     // Definitely assigned when the try completes normally (the catch returns).
     let room: LKRoom;
     try {
       const { token, url } = await fetchToken(roomRoomName(roomId));
       const { Room, RoomEvent, Track } = await import("livekit-client");
-      room = new Room({
-        audioCaptureDefaults: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      // Left (or superseded) while the token was in flight: never connect.
+      if (!current()) return;
+      room = new Room(roomOptions(true));
       this.setRoom(room);
       // Remote camera + screen-share video is subscribed by the SDK and read
       // directly off the Room by the meeting grid (MeetingGrid `useTracks`); this
@@ -410,15 +483,31 @@ class RoomVideo {
           speakers.map((s) => s.identity)
         );
       });
+      room.on(RoomEvent.Reconnecting, () => this.setStatus("reconnecting"));
+      room.on(RoomEvent.Reconnected, () => this.setStatus("connected"));
+      // An unexpected drop (not our own leave(), which nulls `this.room` first)
+      // leaves the meeting silent: surface it with a Retry.
+      room.on(RoomEvent.Disconnected, () => {
+        if (this.room === room && !this.leaving) this.setStatus("failed");
+      });
       await room.connect(url, token);
+      if (!current()) {
+        // leave() ran mid-connect (it already reset status and lkRoom); make
+        // sure the late connection is closed rather than left receiving.
+        await room.disconnect();
+        return;
+      }
+      this.setStatus("connected");
     } catch (e) {
+      if (!current()) return;
+      this.setStatus("failed");
       // A failed token fetch/connect must not leave the dead Room behind: a
       // non-null `lkRoom` short-circuits every later join() and keeps
       // MeetingGrid on the LiveKit path instead of the roster fallback. Unwind
       // through leave() so `setRoom(null)` notifies onRoomChanged subscribers
       // and the next join() retries with a fresh connection.
       console.warn("Room video unavailable:", e);
-      await this.leave();
+      await this.leave({ failed: true });
       return;
     }
     // Respect the player's sticky mic/cam mute (global control bar, PRD 20) so a
@@ -426,11 +515,14 @@ class RoomVideo {
     // Pref application failures (e.g. a getUserMedia denial) must NOT tear down
     // the connected room — the meeting still works receive-only.
     try {
+      if (!current()) return;
       const wanted = getMediaPrefs();
       // A fresh room is unpublished. Do not touch capture APIs at all until the
       // player has explicitly enabled that device in this browser session.
       if (wanted.camOn) await room.localParticipant.setCameraEnabled(true);
-      if (wanted.micOn) await room.localParticipant.setMicrophoneEnabled(true);
+      // Re-check between publishes: a leave during the camera publish must not
+      // be followed by a hot mic.
+      if (wanted.micOn && current()) await room.localParticipant.setMicrophoneEnabled(true);
     } catch (e) {
       console.warn("Applying media prefs to room failed:", e);
     }
@@ -507,13 +599,29 @@ class RoomVideo {
     return localAudioTrackOf(this.room);
   }
 
-  async leave() {
+  private leaving = false;
+  /**
+   * Disconnect from the meeting room. `failed` is the join-failure unwind: it
+   * keeps the "failed" status and the wanted room so Retry can reconnect.
+   */
+  async leave(opts: { failed?: boolean } = {}) {
+    if (!opts.failed) {
+      this.setStatus("idle");
+      this.wantedRoomId = null;
+    }
+    // Invalidate any join still in flight (token fetch / connect / publish).
+    this.attempt += 1;
+    this.leaving = true;
     this.setSharing(false);
     moderationAppliers.delete(this.applyModeration);
     this.audioEls.forEach((el) => el.remove());
     this.audioEls.clear();
     speakingState.clear("room");
-    await this.room?.disconnect();
+    try {
+      await this.room?.disconnect();
+    } finally {
+      this.leaving = false;
+    }
     this.setRoom(null);
   }
 }
@@ -542,6 +650,10 @@ function localAudioTrackOf(room: LKRoom | null): MediaStreamTrack | null {
  */
 class StageVideo {
   private room: LKRoom | null = null;
+  /** Push a newly chosen device into the live stage room. */
+  switchDevice(kind: DeviceKind, id: string | undefined): Promise<void> {
+    return switchDevice(this.room, kind, id);
+  }
   private listeners = new Set<(tracks: RoomTrack[]) => void>();
   private tracks = new Map<string, MediaStreamTrack>();
   private audioEls = new Map<string, HTMLAudioElement>();
@@ -616,15 +728,7 @@ class StageVideo {
         opts.publish ? { stagePublish: true } : undefined,
       );
       const { Room, RoomEvent, Track } = await import("livekit-client");
-      const room = opts.publish
-        ? new Room({
-            audioCaptureDefaults: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-          })
-        : new Room();
+      const room = new Room(roomOptions(opts.publish));
       this.room = room;
       wireTrackRouting(room, { RoomEvent, Track }, "stage-audience", {
         surfaceVideo: (id, t) => {
@@ -832,3 +936,10 @@ export const stageVideo = new StageVideo();
 export function localAudioTrack(): MediaStreamTrack | null {
   return roomVideo.localAudioTrack() ?? worldAudio.localAudioTrack();
 }
+
+// A device chosen in the device check takes effect in every live room at once.
+subscribeDevicePrefs((kind, id) => {
+  void worldAudio.switchDevice(kind, id);
+  void roomVideo.switchDevice(kind, id);
+  void stageVideo.switchDevice(kind, id);
+});

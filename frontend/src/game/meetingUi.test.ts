@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MEETING_NONE, meetingUiReduce, type MeetingUiState } from "./meetingUi";
+import { MEETING_NONE, meetingUiReduce, meetingUiRoomExit, type MeetingUiState } from "./meetingUi";
 
 const SELF = "me";
 const me = { id: SELF, name: "self" };
@@ -25,6 +25,22 @@ describe("meetingUiReduce", () => {
       payload: { roomId: "1", durationMs: 3000, participants: [me, alice] },
     });
     expect(result).toEqual({ state: countdownState, action: "none" });
+  });
+
+  it("ignores a countdown whose roster excludes self (doorway visitor in the room channel)", () => {
+    const result = meetingUiReduce(MEETING_NONE, SELF, {
+      type: "meeting-countdown",
+      payload: { roomId: "1", durationMs: 3000, participants: [alice, bob] },
+    });
+    expect(result).toEqual({ state: MEETING_NONE, action: "none" });
+  });
+
+  it("drops a shown countdown when a fresh one no longer rosters self", () => {
+    const result = meetingUiReduce(countdownState, SELF, {
+      type: "meeting-countdown",
+      payload: { roomId: "1", durationMs: 3000, participants: [alice, bob] },
+    });
+    expect(result).toEqual({ state: MEETING_NONE, action: "none" });
   });
 
   it("clears the countdown on cancellation without any portal", () => {
@@ -133,5 +149,15 @@ describe("meetingUiReduce", () => {
     // Ended for a different room clears nothing we own… but we were never in
     // room 2, so our state is untouched only if roomIds mismatch is respected.
     expect(ended.action).toBe("none");
+  });
+});
+
+describe("meetingUiRoomExit", () => {
+  it.each<[string, MeetingUiState, MeetingUiState]>([
+    ["clears a countdown (its cancel/start can no longer reach us)", countdownState, MEETING_NONE],
+    ["leaves idle alone", MEETING_NONE, MEETING_NONE],
+    ["leaves an in-meeting state to the meeting's own leave events", inMeeting(me, alice), inMeeting(me, alice)],
+  ])("%s", (_name, state, out) => {
+    expect(meetingUiRoomExit(state)).toEqual(out);
   });
 });

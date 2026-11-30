@@ -41,6 +41,9 @@ vi.mock("livekit-client", () => ({
     ParticipantDisconnected: "participantDisconnected",
     LocalTrackUnpublished: "localTrackUnpublished",
     ActiveSpeakersChanged: "activeSpeakersChanged",
+    Reconnecting: "reconnecting",
+    Reconnected: "reconnected",
+    Disconnected: "disconnected",
   },
   Track: {
     Kind: { Audio: "audio", Video: "video" },
@@ -204,5 +207,115 @@ describe("RoomVideo screen-share audio", () => {
     expect(share.el.volume).toBe(0);
     localModeration.toggleMute("p1");
     expect(mic.el.volume).toBe(1);
+  });
+});
+
+describe("RoomVideo media status (meeting bar)", () => {
+  it("goes connecting → connected on a good join, and back to idle on leave", async () => {
+    const seen: string[] = [];
+    const off = roomVideo.onStatusChanged(() => seen.push(roomVideo.getStatus()));
+    await roomVideo.join("1");
+    expect(roomVideo.getStatus()).toBe("connected");
+    await roomVideo.leave();
+    off();
+    expect(seen).toEqual(["connecting", "connected", "idle"]);
+  });
+
+  it("reports reconnecting while LiveKit recovers, and connected again after", async () => {
+    await roomVideo.join("1");
+    lk.handlers.get("reconnecting")?.();
+    expect(roomVideo.getStatus()).toBe("reconnecting");
+    lk.handlers.get("reconnected")?.();
+    expect(roomVideo.getStatus()).toBe("connected");
+  });
+
+  it("an unexpected drop is 'failed'; our own leave is not", async () => {
+    await roomVideo.join("1");
+    lk.handlers.get("disconnected")?.();
+    expect(roomVideo.getStatus()).toBe("failed");
+    await roomVideo.leave();
+    expect(roomVideo.getStatus()).toBe("idle");
+    // A leave whose disconnect emits Disconnected synchronously stays idle.
+    await roomVideo.join("1");
+    lk.disconnect.mockImplementationOnce(async () => lk.handlers.get("disconnected")?.());
+    await roomVideo.leave();
+    expect(roomVideo.getStatus()).toBe("idle");
+  });
+
+  it("a failed connect is 'failed', and retry reconnects to the same room", async () => {
+    lk.connect.mockRejectedValueOnce(new Error("no route"));
+    await roomVideo.join("7");
+    expect(roomVideo.getStatus()).toBe("failed");
+    expect(roomVideo.lkRoom).toBeNull();
+    await roomVideo.retry();
+    expect(roomVideo.getStatus()).toBe("connected");
+    expect(roomVideo.lkRoom).not.toBeNull();
+  });
+});
+
+describe("RoomVideo join invalidated by leave (PR 183 review: retry after leaving)", () => {
+  /** A token fetch the test resolves by hand, to land a leave mid-request. */
+  function deferredTokenFetch() {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await gate;
+        return { ok: true, json: async () => ({ livekitToken: "tok", url: "wss://lk.test" }) };
+      }),
+    );
+    return () => release();
+  }
+
+  it("a leave during the token fetch stops the join from ever connecting", async () => {
+    const release = deferredTokenFetch();
+    const joining = roomVideo.join("9");
+    await roomVideo.leave();
+    release();
+    await joining;
+
+    expect(lk.connect).not.toHaveBeenCalled();
+    expect(roomVideo.lkRoom).toBeNull();
+    expect(roomVideo.getStatus()).toBe("idle");
+    expect(lk.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(lk.localParticipant.setCameraEnabled).not.toHaveBeenCalled();
+  });
+
+  it("a leave during connect closes the late connection and publishes nothing", async () => {
+    let finishConnect: () => void = () => {};
+    lk.connect.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishConnect = resolve;
+        }),
+    );
+    const joining = roomVideo.join("9");
+    await vi.waitFor(() => expect(lk.connect).toHaveBeenCalled());
+    await roomVideo.leave();
+    lk.disconnect.mockClear();
+    finishConnect();
+    await joining;
+
+    expect(lk.disconnect).toHaveBeenCalledTimes(1);
+    expect(roomVideo.lkRoom).toBeNull();
+    expect(roomVideo.getStatus()).toBe("idle");
+    expect(lk.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(lk.localParticipant.setCameraEnabled).not.toHaveBeenCalled();
+  });
+
+  it("retry after the player left is a no-op", async () => {
+    lk.connect.mockRejectedValueOnce(new Error("no route"));
+    await roomVideo.join("7");
+    expect(roomVideo.getStatus()).toBe("failed");
+    await roomVideo.leave();
+    lk.connect.mockClear();
+
+    await roomVideo.retry();
+
+    expect(lk.connect).not.toHaveBeenCalled();
+    expect(roomVideo.lkRoom).toBeNull();
   });
 });
