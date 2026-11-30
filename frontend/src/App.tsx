@@ -63,7 +63,7 @@ const { load: loadMeetingOverlay, Component: MeetingOverlay } = warmLazy(() => i
 /** LiveKit transports used by the media sequencer (only the methods App calls). */
 interface MediaTransports {
   worldAudio: Pick<typeof worldAudio, "start" | "stop">;
-  roomVideo: Pick<typeof roomVideo, "join" | "leave" | "retry">;
+  roomVideo: Pick<typeof roomVideo, "join" | "leave" | "retry" | "abandon">;
   stageVideo: Pick<typeof stageVideo, "joinAsAudience" | "leave" | "goLive" | "goOffAir">;
 }
 const LIVE_MEDIA: MediaTransports = { worldAudio, roomVideo, stageVideo };
@@ -72,7 +72,7 @@ const LIVE_MEDIA: MediaTransports = { worldAudio, roomVideo, stageVideo };
 const noop = async (): Promise<void> => {};
 const MOCK_MEDIA: MediaTransports = {
   worldAudio: { start: noop, stop: noop },
-  roomVideo: { join: noop, leave: noop, retry: noop },
+  roomVideo: { join: noop, leave: noop, retry: noop, abandon: () => {} },
   stageVideo: {
     joinAsAudience: noop,
     leave: noop,
@@ -380,7 +380,13 @@ export default function App() {
         }
       }
     );
-    const offStood = bus.on("stood", () => transition(() => roomVideo.leave()));
+    // A local stand cuts room media NOW (abandon: no in-flight join, such as a
+    // pending Retry, may publish after Leave) and then leaves in order on the
+    // queue, so the disconnect still lands before any later join.
+    const offStood = bus.on("stood", () => {
+      roomVideo.abandon();
+      transition(() => roomVideo.leave());
+    });
     // The meeting bar's Retry runs on the same queue as seat/stand/room
     // transitions, so it can never race a leave: once the player stood up or
     // left, the queued retry finds no wanted room and does nothing.

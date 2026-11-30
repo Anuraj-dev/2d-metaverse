@@ -20,6 +20,7 @@ const media = vi.hoisted(() => {
       join: ok(),
       leave: ok(),
       retry: ok(),
+      abandon: vi.fn(),
       onTracks: vi.fn(() => () => {}),
       setMicEnabled: vi.fn(),
       setCamEnabled: vi.fn(),
@@ -337,6 +338,30 @@ describe("App shell", () => {
 
     await waitFor(() => expect(done).toHaveBeenCalled());
     expect(order).toEqual(["room-join", "room-leave", "retry"]);
+  });
+
+  it("a stand cuts room media at once, even while a Retry is still connecting", async () => {
+    render(<App />);
+    await enterAndInit();
+    let finishRetry: () => void = () => {};
+    media.roomVideo.retry.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRetry = resolve;
+        }),
+    );
+    media.roomVideo.abandon.mockClear();
+    media.roomVideo.leave.mockClear();
+    await emit(() => bus.emit("meeting-media-retry"));
+    await waitFor(() => expect(media.roomVideo.retry).toHaveBeenCalled());
+
+    act(() => bus.emit("stood"));
+    // Synchronous: the in-flight Retry is invalidated before it can publish...
+    expect(media.roomVideo.abandon).toHaveBeenCalledTimes(1);
+    // ...while the ordered leave still waits its turn behind it.
+    expect(media.roomVideo.leave).not.toHaveBeenCalled();
+    await act(async () => finishRetry());
+    await waitFor(() => expect(media.roomVideo.leave).toHaveBeenCalledTimes(1));
   });
 
   it("leaving a room leaves room video then restarts world audio", async () => {

@@ -485,10 +485,11 @@ class RoomVideo {
       });
       room.on(RoomEvent.Reconnecting, () => this.setStatus("reconnecting"));
       room.on(RoomEvent.Reconnected, () => this.setStatus("connected"));
-      // An unexpected drop (not our own leave(), which nulls `this.room` first)
-      // leaves the meeting silent: surface it with a Retry.
+      // An unexpected drop leaves the meeting silent: surface it with a Retry.
+      // Our own leave() (flagged `leaving`) and abandon() (which clears the
+      // wanted room) are not drops.
       room.on(RoomEvent.Disconnected, () => {
-        if (this.room === room && !this.leaving) this.setStatus("failed");
+        if (this.room === room && !this.leaving && this.wantedRoomId !== null) this.setStatus("failed");
       });
       await room.connect(url, token);
       if (!current()) {
@@ -600,6 +601,23 @@ class RoomVideo {
   }
 
   private leaving = false;
+  /**
+   * The synchronous half of a local stand / Leave. It runs at once, outside
+   * App's media queue. It invalidates every join still in flight, such as a
+   * queued Retry's token fetch, connect or publish, so none of them can go on
+   * to publish a mic or camera. It also cuts the live connection now, which
+   * stops local tracks. The full leave() still runs in order on the queue and
+   * awaits the same disconnect, so the disconnect stays ahead of the next join.
+   */
+  abandon(): void {
+    this.setStatus("idle");
+    this.wantedRoomId = null;
+    this.attempt += 1;
+    const room = this.room;
+    if (!room) return;
+    room.disconnect().catch((e: unknown) => console.warn("Room disconnect on leave failed:", e));
+  }
+
   /**
    * Disconnect from the meeting room. `failed` is the join-failure unwind: it
    * keeps the "failed" status and the wanted room so Retry can reconnect.
