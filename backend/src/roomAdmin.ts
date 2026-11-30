@@ -17,6 +17,12 @@
  *   - The admin can toggle "allow all": while on, knocks are admitted
  *     automatically (up to capacity) and the door visually disappears; at
  *     capacity the door reappears and entry is blocked until a slot frees.
+ *   - A session replaced by a fresh login (a page reload) steps OUT at once —
+ *     admin hands off to the next occupant so nobody is left knocking at a door
+ *     no one can answer — but keeps a short reclaim: walking back to the door
+ *     re-admits them without a knock (capacity still applies), and a returning
+ *     admin takes adminship back. The reclaim lapses on expiry or when the
+ *     room empties (an empty room makes the first knocker admin anyway).
  *   - Capacity is enforced HERE regardless of the door visuals — a malicious
  *     client cannot exceed it, self-promote, forge an approval, or bypass a
  *     knock, because every decision is derived from this machine's state.
@@ -39,6 +45,15 @@ export interface RoomAdminState {
   readonly knocks: readonly string[];
   /** Allow-all (open door) toggle: knocks auto-admit up to capacity. */
   readonly allowAll: boolean;
+  /** Members whose session was replaced (reload) and may walk back in unasked. */
+  readonly returning: readonly ReturningMember[];
+}
+
+/** A replaced-session member holding a reclaim on their place in the room. */
+export interface ReturningMember {
+  readonly playerId: string;
+  /** Whether they were the admin when they stepped out (they take it back). */
+  readonly wasAdmin: boolean;
 }
 
 /** Per-room configuration the rules depend on (server capacity for the room). */
@@ -53,6 +68,10 @@ export type RoomAdminEvent =
   | { type: "cancel-knock"; playerId: string }
   | { type: "knock-timeout"; playerId: string }
   | { type: "leave"; playerId: string }
+  /** The member's session was replaced by a fresh login: step out, keep a reclaim. */
+  | { type: "session-replaced"; playerId: string }
+  /** A reclaim's window elapsed without the member walking back in. */
+  | { type: "reclaim-expired"; playerId: string }
   | { type: "toggle-allow-all"; by: string; value: boolean };
 
 export type RoomAdminEffect =
@@ -64,6 +83,10 @@ export type RoomAdminEffect =
   | { type: "knocks-changed"; knocks: readonly string[] }
   /** A knock registered — arm its ~30s timeout timer. */
   | { type: "knock-registered"; playerId: string }
+  /** A reclaim was registered — arm its expiry timer. */
+  | { type: "reclaim-registered"; playerId: string }
+  /** A reclaim ended (used, expired, or the room emptied) — disarm its timer. */
+  | { type: "reclaim-cleared"; playerId: string }
   /** A knock ended without admission — disarm its timer, notify the knocker. */
   | { type: "knock-resolved"; playerId: string; result: KnockResult }
   /** Door visibility changed (allow-all flipped or capacity crossed). */
@@ -76,7 +99,7 @@ export interface RoomAdminTransitionResult {
   effects: RoomAdminEffect[];
 }
 
-export const EMPTY_ROOM: RoomAdminState = { admin: null, occupants: [], knocks: [], allowAll: false };
+export const EMPTY_ROOM: RoomAdminState = { admin: null, occupants: [], knocks: [], allowAll: false, returning: [] };
 
 /** Whether the room's occupancy is at (or over) its capacity. */
 export function atCapacity(state: RoomAdminState, config: RoomAdminConfig): boolean {
@@ -91,6 +114,28 @@ function openState(state: RoomAdminState, config: RoomAdminConfig): { allowAll: 
 const stay = (state: RoomAdminState): RoomAdminTransitionResult => ({ state, effects: [] });
 
 /**
+ * Remove an occupant (an explicit leave, or a replaced session stepping out):
+ * the longest-tenured remaining occupant inherits adminship; the last one out
+ * resets the room, denying pending knocks (no admin remains to answer them) and
+ * dropping every reclaim (an empty room admits its first knocker as admin).
+ */
+function removeOccupant(state: RoomAdminState, p: string): RoomAdminTransitionResult {
+  const occupants = state.occupants.filter((o) => o !== p);
+  const head = occupants[0];
+  if (head === undefined) {
+    const effects: RoomAdminEffect[] = [];
+    for (const k of state.knocks) effects.push({ type: "knock-resolved", playerId: k, result: "denied" });
+    if (state.knocks.length > 0) effects.push({ type: "knocks-changed", knocks: [] });
+    for (const r of state.returning) effects.push({ type: "reclaim-cleared", playerId: r.playerId });
+    effects.push({ type: "admin-changed", admin: null, reason: "succession" });
+    return { state: EMPTY_ROOM, effects };
+  }
+  const effects: RoomAdminEffect[] = [];
+  if (state.admin === p) effects.push({ type: "admin-changed", admin: head, reason: "succession" });
+  return { state: { ...state, occupants, admin: head }, effects };
+}
+
+/**
  * Core reducer — every rule except the door-open-state diff, which is appended
  * uniformly by {@link roomAdminTransition} so no branch can forget it.
  */
@@ -103,6 +148,31 @@ function reduce(state: RoomAdminState, event: RoomAdminEvent, config: RoomAdminC
     case "knock": {
       const p = event.playerId;
       if (isOccupant(p) || isKnocking(p)) return stay(state); // already inside / already knocking
+      const reclaim = state.returning.find((r) => r.playerId === p);
+      if (reclaim) {
+        // A reloaded member walking back in: no knock, whatever the door mode —
+        // but capacity still binds (the reclaim survives a full room).
+        if (full) return { state, effects: [{ type: "capacity-alert", playerId: p }] };
+        const returning = state.returning.filter((r) => r.playerId !== p);
+        if (!reclaim.wasAdmin) {
+          return {
+            state: { ...state, returning, occupants: [...state.occupants, p] },
+            effects: [
+              { type: "reclaim-cleared", playerId: p },
+              { type: "admit", playerId: p, asAdmin: false },
+            ],
+          };
+        }
+        // The admin returns at the head of the tenure order and takes it back.
+        return {
+          state: { ...state, returning, admin: p, occupants: [p, ...state.occupants] },
+          effects: [
+            { type: "reclaim-cleared", playerId: p },
+            { type: "admit", playerId: p, asAdmin: true },
+            { type: "admin-changed", admin: p, reason: "succession" },
+          ],
+        };
+      }
       if (state.admin === null) {
         // Empty room: walk straight in as admin.
         return {
@@ -203,22 +273,28 @@ function reduce(state: RoomAdminState, event: RoomAdminEvent, config: RoomAdminC
         };
       }
       if (!isOccupant(p)) return stay(state); // stray leave
-      const occupants = state.occupants.filter((o) => o !== p);
-      const wasAdmin = state.admin === p;
-      const head = occupants[0];
-      if (head === undefined) {
-        // Last occupant left: reset to a fresh empty session, rejecting any
-        // pending knocks (no admin remains to answer them).
-        const effects: RoomAdminEffect[] = [];
-        for (const k of state.knocks) effects.push({ type: "knock-resolved", playerId: k, result: "denied" });
-        if (state.knocks.length > 0) effects.push({ type: "knocks-changed", knocks: [] });
-        effects.push({ type: "admin-changed", admin: null, reason: "succession" });
-        return { state: EMPTY_ROOM, effects };
-      }
-      // Occupants remain. Succession: the longest-tenured (new head) is admin.
-      const effects: RoomAdminEffect[] = [];
-      if (wasAdmin) effects.push({ type: "admin-changed", admin: head, reason: "succession" });
-      return { state: { ...state, occupants, admin: head }, effects };
+      return removeOccupant(state, p);
+    }
+
+    case "session-replaced": {
+      const p = event.playerId;
+      // A replaced session that was only knocking just withdraws, like a leave.
+      if (!isOccupant(p)) return reduce(state, { type: "leave", playerId: p }, config);
+      const result = removeOccupant(state, p);
+      // Nobody left to come back to: the reset already admits the first knocker.
+      if (result.state.occupants.length === 0) return result;
+      return {
+        state: { ...result.state, returning: [...result.state.returning, { playerId: p, wasAdmin: state.admin === p }] },
+        effects: [...result.effects, { type: "reclaim-registered", playerId: p }],
+      };
+    }
+
+    case "reclaim-expired": {
+      if (!state.returning.some((r) => r.playerId === event.playerId)) return stay(state); // used / reset — timer race
+      return {
+        state: { ...state, returning: state.returning.filter((r) => r.playerId !== event.playerId) },
+        effects: [{ type: "reclaim-cleared", playerId: event.playerId }],
+      };
     }
 
     case "toggle-allow-all": {

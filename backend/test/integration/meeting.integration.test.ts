@@ -359,6 +359,108 @@ describe("meeting trigger", () => {
   });
 });
 
+describe("admin reload (fresh login replacing the room admin)", () => {
+  /** Admin `a` alone in a knock-mode room admits `b` by approving its knock. */
+  async function knockModeRoomWithGuest(roomId: string, prefix: string) {
+    const userA = await createPlayer(`${prefix}a`);
+    const a: Player = await joinAs(userA.token);
+    await knockInto(a.socket, roomId);
+    const userB = await createPlayer(`${prefix}b`);
+    const b: Player = await joinAs(userB.token);
+    const pending = onceMatching<{ knocks: Array<{ id: string }> }>(
+      a.socket,
+      "knock-pending",
+      (payload) => payload.knocks.some((k) => k.id === b.selfId),
+    );
+    const approved = once<{ result: string }>(b.socket, "knock-result");
+    walkToDoor(b.socket, roomId);
+    b.socket.emit("knock", { roomId });
+    await pending;
+    a.socket.emit("approve-knock", { roomId, playerId: b.selfId });
+    expect((await approved).result).toBe("approved");
+    return { userA, a, b };
+  }
+
+  it("walks the reloaded admin straight back in as admin, and both can start a meeting", async () => {
+    const { userA, a, b } = await knockModeRoomWithGuest("4", "rl");
+    await walkInside(b.socket, "4");
+
+    // The reload: a fresh connection joins while the old socket is still live.
+    // Adminship hands off at once, so the remaining player is never left
+    // waiting on an admin who is mid-reload.
+    const handedOff = onceMatching<{ admin: { id: string } | null }>(
+      b.socket,
+      "admin-changed",
+      (payload) => payload.admin?.id === b.selfId,
+    );
+    const fresh: Player = await joinAs(userA.token);
+    expect(fresh.selfId).toBe(a.selfId);
+    await handedOff;
+
+    // Walking back to the door re-admits without a knock request, and the
+    // returning admin takes adminship back.
+    const noKnockRequest = expectSilence(b.socket, "knock-pending", 500);
+    const readmitted = once<{ roomId: string; result: string }>(fresh.socket, "knock-result");
+    const regained = onceMatching<{ admin: { id: string } | null }>(
+      b.socket,
+      "admin-changed",
+      (payload) => payload.admin?.id === a.selfId,
+    );
+    const selfAdmin = onceMatching<{ admin: { id: string } | null }>(
+      fresh.socket,
+      "admin-changed",
+      (payload) => payload.admin?.id === a.selfId,
+    );
+    walkToDoor(fresh.socket, "4");
+    fresh.socket.emit("knock", { roomId: "4" });
+    expect(await readmitted).toEqual({ roomId: "4", result: "approved" });
+    await regained;
+    await selfAdmin;
+    await noKnockRequest;
+
+    // Both sit: the meeting starts for the returning admin and the guest.
+    await sit(fresh, "4", 0);
+    const startedForAdmin = once(fresh.socket, "meeting-started");
+    const startedForGuest = once(b.socket, "meeting-started");
+    await sit(b, "4", 1);
+    await startedForAdmin;
+    await startedForGuest;
+  });
+
+  it("never leaves a knocker waiting on an admin who reloaded out of an otherwise empty room", async () => {
+    const userA = await createPlayer("rka");
+    const a: Player = await joinAs(userA.token);
+    await knockInto(a.socket, "6");
+    const userB = await createPlayer("rkb");
+    const b: Player = await joinAs(userB.token);
+    const pending = onceMatching<{ knocks: Array<{ id: string }> }>(
+      a.socket,
+      "knock-pending",
+      (payload) => payload.knocks.some((k) => k.id === b.selfId),
+    );
+    const answered = once<{ roomId: string; result: string }>(b.socket, "knock-result");
+    walkToDoor(b.socket, "6");
+    b.socket.emit("knock", { roomId: "6" });
+    await pending;
+
+    // The admin reloads before answering: the room empties, so the knock is
+    // answered (denied) at once rather than hanging until it times out…
+    await joinAs(userA.token);
+    expect(await answered).toEqual({ roomId: "6", result: "denied" });
+
+    // …and knocking again walks the knocker into the empty room as its admin.
+    const admitted = once<{ roomId: string; result: string }>(b.socket, "knock-result");
+    const promoted = onceMatching<{ admin: { id: string } | null }>(
+      b.socket,
+      "admin-changed",
+      (payload) => payload.admin?.id === b.selfId,
+    );
+    b.socket.emit("knock", { roomId: "6" });
+    expect(await admitted).toEqual({ roomId: "6", result: "approved" });
+    await promoted;
+  });
+});
+
 describe("meeting chat anti-spam (PRD 25.11)", () => {
   it("refuses the 21st meeting-chat line in the window with a typed cooldown", async () => {
     // The cooldown is enforced on the meeting-chat send regardless of whether a

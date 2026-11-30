@@ -42,7 +42,11 @@ const schema = z.object({
   MEETING_COUNTDOWN_MS: z.coerce.number().int().positive().finite().default(3_000),
   // Knock auto-expiry (PRD 14). Default mirrors shared KNOCK_TIMEOUT_MS;
   // integration tests shrink it to exercise the knock → timeout path quickly.
-  KNOCK_TIMEOUT_MS: z.coerce.number().int().positive().finite().default(KNOCK_TIMEOUT_MS)
+  KNOCK_TIMEOUT_MS: z.coerce.number().int().positive().finite().default(KNOCK_TIMEOUT_MS),
+  // Room reclaim (PRD 14): how long a member whose session was replaced by a
+  // fresh login (page reload) may walk from spawn back into their room without
+  // knocking — and, if they were its admin, take adminship back.
+  ROOM_RECLAIM_MS: z.coerce.number().int().positive().finite().default(120_000)
 });
 
 type ParsedEnv = z.infer<typeof schema>;

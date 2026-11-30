@@ -164,6 +164,8 @@ async function leaveCurrentRoom(
   socket: GameSocket,
   meetings: MeetingManager,
   roomAdmins: RoomAdminManager,
+  // A replaced session (page reload) steps out but keeps a reclaim on its place.
+  how: "leave" | "session-replaced" = "leave",
 ): Promise<void> {
   const { currentRoomId, playerId } = socket.data;
   if (!currentRoomId || !playerId) return;
@@ -175,7 +177,7 @@ async function leaveCurrentRoom(
   await removeMediaParticipant(`room:${currentRoomId}`, playerId);
   meetings.dispatch(currentRoomId, { type: "leave", playerId });
   // Room-access succession: the leaver may be the admin (promote next occupant).
-  roomAdmins.dispatch(currentRoomId, { type: "leave", playerId });
+  roomAdmins.dispatch(currentRoomId, { type: how, playerId });
 }
 
 /** Players holding one of the room's seats right now (Redis seat keys). */
@@ -284,6 +286,7 @@ export function createGameServer(httpServer: HttpServer) {
   // channel (door visibility), and individual sockets (knock results, capacity).
   const roomAdmins: RoomAdminManager = createRoomAdminManager({
     knockTimeoutMs: config.KNOCK_TIMEOUT_MS,
+    reclaimMs: config.ROOM_RECLAIM_MS,
     getRoomContext: async (roomId) => {
       const room = await getRoom(roomId);
       return room ? { capacity: room.capacity, spaceId: room.spaceId } : null;
@@ -392,9 +395,13 @@ export function createGameServer(httpServer: HttpServer) {
 
   /**
    * Reconcile a session superseded by a fresh login (not a recovery): stand it
-   * from any seat and take it out of its room (meeting + room-access), exactly
-   * as its grace cleanup would have — that cleanup is canceled by the new join
-   * and would no-op anyway once presence names the new connection.
+   * from any seat and take it out of its room (channel, meeting, media,
+   * room-access grant) so the replaced socket gets no further room or meeting
+   * traffic — its grace cleanup is canceled by the new join and would no-op
+   * anyway once presence names the new connection. In the room-access machine
+   * this is a `session-replaced` step-out, not a leave: adminship hands off at
+   * once (no one is left knocking at a door nobody can answer), but the player
+   * keeps a reclaim so a reload walks straight back in and retakes admin.
    */
   async function releaseReplacedSession(previous: GameSocket, playerId: string): Promise<void> {
     const freed = await standPlayer(playerId);
@@ -405,7 +412,7 @@ export function createGameServer(httpServer: HttpServer) {
       meetings.dispatch(freed.roomId, { type: "stand", playerId });
     }
     const { knockRoomId, currentRoomId } = previous.data;
-    await leaveCurrentRoom(previous, meetings, roomAdmins);
+    await leaveCurrentRoom(previous, meetings, roomAdmins, "session-replaced");
     if (knockRoomId && knockRoomId !== currentRoomId) roomAdmins.dispatch(knockRoomId, { type: "leave", playerId });
     delete previous.data.knockRoomId;
   }

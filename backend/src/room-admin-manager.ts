@@ -39,6 +39,8 @@ export interface RoomAdminSnapshot {
 
 export interface RoomAdminManagerDeps {
   knockTimeoutMs: number;
+  /** How long a reloaded member may walk back in without knocking. */
+  reclaimMs: number;
   /** Per-room capacity + owning space, or null for an unknown room. */
   getRoomContext: (roomId: string) => Promise<{ capacity: number; spaceId: string } | null>;
   resolveName: (playerId: string) => string;
@@ -69,6 +71,7 @@ export interface RoomAdminManager {
 interface RoomRuntime {
   state: RoomAdminState;
   knockTimers: Map<string, NodeJS.Timeout>;
+  reclaimTimers: Map<string, NodeJS.Timeout>;
   queue: Promise<void>;
   /** Dispatches queued or running; the room entry may only be dropped at 0. */
   pending: number;
@@ -84,13 +87,14 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
       ? null
       : { admin: state.admin, occupants: [...state.occupants], allowAll: state.allowAll };
 
-  const clearKnockTimer = (room: RoomRuntime, playerId: string): void => {
-    const timer = room.knockTimers.get(playerId);
+  const clearTimer = (timers: Map<string, NodeJS.Timeout>, playerId: string): void => {
+    const timer = timers.get(playerId);
     if (timer) {
       clearTimeout(timer);
-      room.knockTimers.delete(playerId);
+      timers.delete(playerId);
     }
   };
+  const clearKnockTimer = (room: RoomRuntime, playerId: string): void => clearTimer(room.knockTimers, playerId);
 
   const apply = async (roomId: string, room: RoomRuntime, event: RoomAdminEvent): Promise<void> => {
     const ctx = await deps.getRoomContext(roomId);
@@ -124,8 +128,23 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
             allowAll: state.allowAll,
             atCapacity: state.occupants.length >= ctx.capacity,
           });
+          // Knocks queued before this player joined the channel (e.g. while a
+          // reloading admin was away) — seed the list so they can be answered.
+          if (state.knocks.length > 0) {
+            deps.toPlayer(effect.playerId, "knock-pending", { roomId, knocks: state.knocks.map(named) });
+          }
           break;
         }
+        case "reclaim-registered":
+          clearTimer(room.reclaimTimers, effect.playerId);
+          room.reclaimTimers.set(
+            effect.playerId,
+            setTimeout(() => dispatch(roomId, { type: "reclaim-expired", playerId: effect.playerId }), deps.reclaimMs),
+          );
+          break;
+        case "reclaim-cleared":
+          clearTimer(room.reclaimTimers, effect.playerId);
+          break;
         case "admin-changed":
           deps.toRoom(roomId, "admin-changed", {
             roomId,
@@ -169,7 +188,7 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
   const dispatch = (roomId: string, event: RoomAdminEvent): void => {
     let room = rooms.get(roomId);
     if (!room) {
-      room = { state: EMPTY_ROOM, knockTimers: new Map(), queue: Promise.resolve(), pending: 0 };
+      room = { state: EMPTY_ROOM, knockTimers: new Map(), reclaimTimers: new Map(), queue: Promise.resolve(), pending: 0 };
       rooms.set(roomId, room);
     }
     const current = room;
@@ -183,10 +202,11 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
         current.pending -= 1;
         // Drop a fully-settled empty room so the map never leaks. Never drop
         // mid-queue (a queued dispatch still holds this object) or while a knock
-        // timer is armed (its firing must find the room's state).
+        // or reclaim timer is armed (its firing must find the room's state).
         if (
           current.pending === 0 &&
           current.knockTimers.size === 0 &&
+          current.reclaimTimers.size === 0 &&
           current.state.admin === null &&
           current.state.occupants.length === 0
         ) {

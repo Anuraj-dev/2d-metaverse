@@ -133,6 +133,7 @@ describe("socket timing knobs", () => {
     const config = parseConfig(devEnv);
     expect(config.JOIN_TIMEOUT_MS).toBe(10_000);
     expect(config.LEAVE_GRACE_MS).toBe(4_000);
+    expect(config.ROOM_RECLAIM_MS).toBe(120_000);
   });
 
   it("accepts valid positive-integer overrides", () => {
@@ -152,6 +153,12 @@ describe("socket timing knobs", () => {
     "rejects LEAVE_GRACE_MS=%s with ConfigError",
     (value) => {
       expect(() => parseConfig({ ...devEnv, LEAVE_GRACE_MS: value })).toThrowError(ConfigError);
+    }
+  );
+  it.each(invalidDurations.map((value) => [value]))(
+    "rejects ROOM_RECLAIM_MS=%s with ConfigError",
+    (value) => {
+      expect(() => parseConfig({ ...devEnv, ROOM_RECLAIM_MS: value })).toThrowError(ConfigError);
     }
   );
 });
