@@ -3,6 +3,7 @@ import type { GeometryDoor, GeometryRoom, GeometrySeat } from "@metaverse/shared
 import {
   FOOT_OFFSET_PX,
   PROXIMITY_TOLERANCE_TILES,
+  admissionInteriorFlag,
   insideRoom,
   nearRoomDoor,
   nearSeat,
@@ -94,5 +95,21 @@ describe("insideRoom — meeting occupancy is the room interior, not the channel
   });
   it("returns null for a room with no interior geometry (caller falls back)", () => {
     expect(insideRoom({ x: 0, y: 0 }, ROOMS, "9")).toBeNull();
+  });
+});
+
+describe("admissionInteriorFlag — seed the interior flag at admission", () => {
+  const ROOMS: GeometryRoom[] = [{ roomId: "3", x: 176, y: 1616, width: 240, height: 144 }];
+  it.each([
+    // Walked in through the open door before admission ran: the flag must start
+    // true so the first move back out to the doorway is a zone change.
+    { name: "already inside when admitted", anchor: { x: 216, y: 1656 }, out: true },
+    { name: "still in the doorway when admitted", anchor: { x: 288, y: 1600 }, out: false },
+    { name: "no anchor yet", anchor: undefined, out: null },
+  ])("$name → $out", ({ anchor, out }) => {
+    expect(admissionInteriorFlag(anchor, ROOMS, "3")).toBe(out);
+  });
+  it("is null for a room with no interior geometry", () => {
+    expect(admissionInteriorFlag({ x: 216, y: 1656 }, ROOMS, "9")).toBeNull();
   });
 });

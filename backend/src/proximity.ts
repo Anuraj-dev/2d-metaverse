@@ -119,3 +119,20 @@ export function insideRoom(
   if (!room) return null;
   return pointNearRect(anchor.x, anchor.y + FOOT_OFFSET_PX, room, 0);
 }
+
+/**
+ * The interior flag a room member's movement tracking must start from at the
+ * moment they are admitted: whether their authoritative anchor is ALREADY
+ * inside the interior (an open door lets a visitor walk in before asynchronous
+ * admission completes). Seeding from the anchor — rather than leaving the flag
+ * unset, which the move handler reads as "outside" — guarantees their first
+ * crossing back out to the doorway is detected as a zone change. Null when
+ * there is no anchor or no interior geometry (the flag stays unset).
+ */
+export function admissionInteriorFlag(
+  anchor: AnchorPoint | undefined,
+  rooms: readonly GeometryRoom[],
+  roomId: string,
+): boolean | null {
+  return anchor ? insideRoom(anchor, rooms, roomId) : null;
+}

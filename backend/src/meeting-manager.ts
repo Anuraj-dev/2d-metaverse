@@ -8,11 +8,16 @@
  * socket layer provides the real implementations.
  *
  * Dispatches are serialized per room: each event awaits a fresh post-event
- * snapshot, so two racing sits cannot interleave their transitions.
+ * snapshot, so two racing sits cannot interleave their transitions. The
+ * snapshot is assembled seats-first: the (async) seat read is awaited, then the
+ * (synchronous) occupant sample is taken and the transition applied in the same
+ * tick — so a player who walks in while the seat lookup is in flight can never
+ * be missed by a stale occupant list.
  */
 import type { MeetingParticipant, MeetingSignalPayload, ServerToClientEvents } from "@metaverse/shared";
 import {
   IDLE_MEETING,
+  meetingRelayRecipients,
   meetingTransition,
   type MeetingEvent,
   type MeetingState,
@@ -35,7 +40,14 @@ type MeetingSendToPlayer = <E extends keyof ServerToClientEvents>(
 
 export interface MeetingManagerDeps {
   countdownMs: number;
-  getSnapshot: (roomId: string) => Promise<RoomMeetingSnapshot>;
+  /** Players holding one of the room's seats (async: Redis/DB). Read first. */
+  getSeated: (roomId: string) => Promise<readonly string[]>;
+  /**
+   * Players standing in the room zone right now. Synchronous on purpose: it is
+   * sampled after `getSeated` resolves and immediately before the transition,
+   * so no movement can slip between the sample and its use.
+   */
+  getOccupants: (roomId: string) => readonly string[];
   resolveName: (playerId: string) => string;
   broadcast: MeetingBroadcast;
   /** Per-participant delivery, so in-meeting chat never leaks to spectators. */
@@ -46,6 +58,11 @@ export interface MeetingManagerDeps {
    * line is silently withheld from that recipient. Defaults to always-deliver.
    */
   canDeliver?: (senderId: string, recipientId: string) => boolean;
+  /**
+   * Whether `playerId`'s current live session is in `roomId` right now, checked
+   * at relay time for the sender and every recipient. Defaults to always-true.
+   */
+  inRoom?: (playerId: string, roomId: string) => boolean;
   log: Logger;
 }
 
@@ -59,12 +76,17 @@ export interface MeetingManager {
    * Rides the room's serialized queue, so the gate always sees post-transition
    * state — a chat racing a queued stand/leave can never use a stale roster.
    */
-  chat: (roomId: string, senderId: string, text: string) => void;
+  chat: (roomId: string, senderId: string, text: string, senderSessionCurrent?: () => boolean) => void;
   /**
    * Relay a reaction / raised-hand signal. Same gate, queue and per-participant
    * (block-filtered) fan-out as `chat`; stateless — nothing is stored.
    */
-  signal: (roomId: string, senderId: string, signal: MeetingSignalPayload) => void;
+  signal: (
+    roomId: string,
+    senderId: string,
+    signal: MeetingSignalPayload,
+    senderSessionCurrent?: () => boolean,
+  ) => void;
   /** Await all in-flight dispatches (test synchronization only). */
   settle: () => Promise<void>;
   /**
@@ -89,7 +111,10 @@ export function createMeetingManager(deps: MeetingManagerDeps): MeetingManager {
     participantIds.map((id) => ({ id, name: deps.resolveName(id) }));
 
   const apply = async (roomId: string, room: RoomMeeting, event: MeetingEvent): Promise<void> => {
-    const snapshot = await deps.getSnapshot(roomId);
+    const seated = await deps.getSeated(roomId);
+    // Sample positions only now, after the last await, so the transition below
+    // runs against the occupancy of this exact tick.
+    const snapshot: RoomMeetingSnapshot = { occupants: deps.getOccupants(roomId), seated };
     const { state, effects } = meetingTransition(room.state, event, snapshot);
     room.state = state;
     for (const effect of effects) {
@@ -182,6 +207,7 @@ export function createMeetingManager(deps: MeetingManagerDeps): MeetingManager {
     senderId: string,
     event: E,
     build: (name: string) => Parameters<ServerToClientEvents[E]>[0],
+    senderSessionCurrent: () => boolean = () => true,
   ): void => {
     const room = rooms.get(roomId);
     // No tracked room means no live meeting and no queued transition that
@@ -191,16 +217,21 @@ export function createMeetingManager(deps: MeetingManagerDeps): MeetingManager {
       roomId,
       room,
       () => {
-        const state = room.state;
-        // Gate on the authoritative live participant set: only a seated
-        // participant of a running meeting may send, and only participants
-        // receive it.
-        if (state.phase !== "active" || !state.participants.includes(senderId)) return;
+        // Gate on the authoritative live participant set AND each session's
+        // current room, evaluated now (not when the line was sent): only a
+        // participant still in the room, from its current session, may send,
+        // and only participants still in the room receive it. Blocked pairs are
+        // withheld; the sender still gets their own echo.
+        const recipients = meetingRelayRecipients(
+          room.state,
+          senderId,
+          senderSessionCurrent(),
+          (playerId) => deps.inRoom?.(playerId, roomId) ?? true,
+          (from, to) => deps.canDeliver?.(from, to) ?? true,
+        );
+        if (recipients.length === 0) return;
         const message = build(deps.resolveName(senderId));
-        for (const participantId of state.participants) {
-          // Withhold from a blocked pair (either direction) — the sender still
-          // gets their own echo (canDeliver(x, x) is always true).
-          if (deps.canDeliver && !deps.canDeliver(senderId, participantId)) continue;
+        for (const participantId of recipients) {
           deps.sendToPlayer(participantId, event, ...([message] as Parameters<ServerToClientEvents[E]>));
         }
       },
@@ -208,11 +239,17 @@ export function createMeetingManager(deps: MeetingManagerDeps): MeetingManager {
     );
   };
 
-  const chat = (roomId: string, senderId: string, text: string): void =>
-    relay(roomId, senderId, "meeting-chat", (name) => ({ roomId, id: senderId, name, text }));
+  const chat: MeetingManager["chat"] = (roomId, senderId, text, senderSessionCurrent) =>
+    relay(roomId, senderId, "meeting-chat", (name) => ({ roomId, id: senderId, name, text }), senderSessionCurrent);
 
-  const signal = (roomId: string, senderId: string, payload: MeetingSignalPayload): void =>
-    relay(roomId, senderId, "meeting-signal", (name) => ({ roomId, id: senderId, name, signal: payload }));
+  const signal: MeetingManager["signal"] = (roomId, senderId, payload, senderSessionCurrent) =>
+    relay(
+      roomId,
+      senderId,
+      "meeting-signal",
+      (name) => ({ roomId, id: senderId, name, signal: payload }),
+      senderSessionCurrent,
+    );
 
   const settle = async (): Promise<void> => {
     await Promise.all([...rooms.values()].map((room) => room.queue));

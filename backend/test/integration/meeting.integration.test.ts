@@ -15,6 +15,7 @@ import {
   onceMatching,
   sleep,
   startServer,
+  stepAcrossThreshold,
   teardown,
   walkToDoor,
   walkInside,
@@ -219,6 +220,63 @@ describe("meeting trigger", () => {
     const started = once<{ participants: { id: string }[] }>(a.socket, "meeting-started");
     await sit(b, "6", 1);
     expect((await started).participants.map((p) => p.id).sort()).toEqual([a.selfId, b.selfId].sort());
+  });
+
+  it("a visitor admitted while already inside re-arms the meeting on stepping back out to the door", async () => {
+    const a = await adminInRoom("mta", "2");
+    const b = await joinOpenRoom("mtb", "2");
+    const userC = await createPlayer("mtc");
+    const c: Player = await joinAs(userC.token);
+
+    // The open door lets c walk into the interior BEFORE admission; it then
+    // knocks from just inside and is admitted while standing in the room.
+    walkToDoor(c.socket, "2");
+    await stepAcrossThreshold(c.socket, "2", true);
+    await knockInto(c.socket, "2");
+
+    // c stands inside unseated, so the two sitters cannot arm a countdown.
+    await sit(a, "2", 0);
+    await sit(b, "2", 1);
+    await expectSilence(a.socket, "meeting-countdown");
+
+    // c's first move after admission takes them back out to the doorway: that
+    // crossing must re-check the trigger, so the all-seated room now starts.
+    const countdown = once(a.socket, "meeting-countdown");
+    const started = once<{ participants: { id: string }[] }>(a.socket, "meeting-started", 3_000);
+    await stepAcrossThreshold(c.socket, "2", false);
+    await countdown;
+    expect((await started).participants.map((p) => p.id).sort()).toEqual([a.selfId, b.selfId].sort());
+  });
+
+  it("a fresh login replacing a seated participant releases them from the meeting and its traffic", async () => {
+    const b = await adminInRoom("mxb", "3");
+    const userA = await createPlayer("mxa");
+    const a: Player = await joinAs(userA.token);
+    await knockInto(a.socket, "3");
+
+    await sit(a, "3", 0);
+    const started = once(b.socket, "meeting-started");
+    await sit(b, "3", 1);
+    await started;
+
+    // A second tab logs in fresh (not a recovery): it respawns in the world,
+    // so the old seated session must leave the meeting immediately.
+    const left = onceMatching<{ playerId: string }>(
+      b.socket,
+      "meeting-participant-left",
+      (payload) => payload.playerId === a.selfId,
+    );
+    const fresh = await joinAs(userA.token);
+    expect(fresh.selfId).toBe(a.selfId);
+    expect((await left).playerId).toBe(a.selfId);
+
+    // The meeting continues for b alone; b's reaction never reaches a's new
+    // session (which is not in the room).
+    const echo = once(b.socket, "meeting-signal");
+    const leaked = expectSilence(fresh.socket, "meeting-signal", 500);
+    b.socket.emit("meeting-signal", { kind: "reaction", reaction: "heart" });
+    await echo;
+    await leaked;
   });
 
   it("a latecomer who sits mid-meeting joins in place with the full roster", async () => {
