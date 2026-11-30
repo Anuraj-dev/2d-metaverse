@@ -93,6 +93,15 @@ type SidePanel = "chat" | "people" | null;
 let lastSignalSentAt: number | null = null;
 
 /**
+ * What a missing echo is reported as. Deliberately not "this server has no
+ * hands or reactions": a reload resets lastSignalSentAt while the server's
+ * rate window lives on, so even a "conclusive" probe may have been throttled.
+ * Without a server ack the honest claim is only that the signal went
+ * unconfirmed.
+ */
+const SIGNAL_UNCONFIRMED = "Couldn't confirm your hand or reaction reached the room";
+
+/**
  * Session-remembered side-panel preference. Defaults to Chat open on wide
  * screens and closed on narrow ones (the grid needs the room on a phone).
  * Legacy "meeting-chat-open" = "0" (closed chat) is still honoured.
@@ -306,7 +315,7 @@ export default function MeetingOverlay({
         return;
       }
       setSignalSupport((s) => nextSignalSupport(s, "deadline"));
-      setToast({ id: Date.now(), text: "Hands and reactions aren't available on this server yet" });
+      setToast({ id: Date.now(), text: SIGNAL_UNCONFIRMED });
     }, SIGNAL_ECHO_DEADLINE_MS);
     return () => window.clearTimeout(id);
   }, [signalSupport]);
@@ -561,7 +570,7 @@ export default function MeetingOverlay({
                 aria-label={myHand !== null ? "Lower hand" : "Raise hand"}
                 title={
                   signalSupport === "unsupported"
-                    ? "Raising a hand isn't available on this server yet"
+                    ? SIGNAL_UNCONFIRMED
                     : myHand !== null
                       ? "Lower hand (H)"
                       : "Raise hand (H)"
@@ -578,7 +587,7 @@ export default function MeetingOverlay({
                   onClick={() => setReactOpen((o) => !o)}
                   aria-expanded={reactOpen}
                   aria-label="Send a reaction"
-                  title={signalSupport === "unsupported" ? "Reactions aren't available on this server yet" : "React (R)"}
+                  title={signalSupport === "unsupported" ? SIGNAL_UNCONFIRMED : "React (R)"}
                   data-testid="meeting-react-toggle"
                 >
                   <Smile size={18} aria-hidden="true" />
