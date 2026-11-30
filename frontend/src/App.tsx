@@ -120,6 +120,12 @@ interface PortalState {
   seat: { sx: number; sy: number } | null;
   /** Every visible player's screen position at portal start (tile fly-in). */
   origins: Record<string, { sx: number; sy: number }>;
+  /**
+   * Portal attempt id: fresh per portal-in. It keys the overlay so a re-entry
+   * during the previous overlay's exit animation mounts a NEW overlay (its
+   * mount-only charge timer runs again) and binds its Phase B callback.
+   */
+  attempt: number;
 }
 
 const SPACE_ID = "1";
@@ -163,8 +169,9 @@ export default function App() {
   const [boardSeatedTable, setBoardSeatedTable] = useState<string | null>(null);
   const [boardNearTable, setBoardNearTable] = useState<string | null>(null);
   const [boardError, setBoardError] = useState<string | null>(null);
-  // The media effect below rebinds this to feed "b-ready" into the handoff.
-  const burstCovered = useRef<() => void>(() => {});
+  // The media effect below rebinds this to feed "b-ready" into the handoff,
+  // for the portal attempt that is still current only.
+  const burstCovered = useRef<(attempt: number) => void>(() => {});
 
   // Connection lifecycle (PRD 25.5): drive a truthful status surface from the raw
   // socket.io events through the pure connectionReduce machine — connected /
@@ -454,6 +461,8 @@ export default function App() {
     // world we already left — the wedge this fix kills).
     let settlePhaseA: (() => void) | null = null;
     let phaseACanceled = false;
+    // Bumped on every portal-in (see PortalState.attempt).
+    let portalAttempt = 0;
     const offMeetingPositions = bus.on(
       "positions",
       (p: { players: { id?: string; self: boolean; sx?: number; sy?: number }[] }) => {
@@ -479,7 +488,14 @@ export default function App() {
     // at once and never emits portal-enter — no cinematic into a world we left.
     const armPortalEnter = () => {
       phaseACanceled = false;
-      setPortal({ backdrop: null, revealed: false, seat: lastSelfScreen, origins: lastScreens });
+      portalAttempt += 1;
+      setPortal({
+        backdrop: null,
+        revealed: false,
+        seat: lastSelfScreen,
+        origins: lastScreens,
+        attempt: portalAttempt,
+      });
       transition(
         () =>
           new Promise<void>((resolve) => {
@@ -516,7 +532,11 @@ export default function App() {
         });
       }
     };
-    burstCovered.current = () => applyHandoff("b-ready");
+    // A late burst from an overlay of an earlier attempt (still dissolving out)
+    // must not stand in for the current attempt's Phase B.
+    burstCovered.current = (attempt) => {
+      if (attempt === portalAttempt) applyHandoff("b-ready");
+    };
     const offPhaseADone = bus.on("portal-phase-a-done", (p: { image: string | null }) => {
       setPortal((prev) => (prev ? { ...prev, backdrop: p.image } : prev));
       applyHandoff("a-done");
@@ -703,7 +723,7 @@ export default function App() {
             waking world (the overlay root owns the exit animation). */}
         <AnimatePresence>
           {portal && meeting.status === "in-meeting" && (
-            <Suspense key="meeting" fallback={null}>
+            <Suspense key={`meeting-${portal.attempt}`} fallback={null}>
               <MeetingOverlay
                 backdrop={portal.backdrop}
                 revealed={portal.revealed}
@@ -712,7 +732,7 @@ export default function App() {
                 selfId={selfId}
                 seat={portal.seat}
                 origins={portal.origins}
-                onBurstCovered={() => burstCovered.current()}
+                onBurstCovered={() => burstCovered.current(portal.attempt)}
               />
             </Suspense>
           )}

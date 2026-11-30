@@ -30,7 +30,7 @@ import {
 import { seatTransition } from "../seatDoor";
 import { buildPresenterSeat, canPresenterSit, presenterSit, presenterStandFrom, type PresenterSeatSpec } from "../presenterSeat";
 import { doorPassable, shouldAnnounceKnock, type RoomOpenState } from "../roomAccess";
-import { CINEMATIC_IDLE, cancelPortal, runPortalCinematic } from "../portalCinematic";
+import { CINEMATIC_IDLE, cancelPortal, runPortalCinematic, startPortalZoom } from "../portalCinematic";
 import { interpolateStep } from "../interpolation";
 import { reconcilePresence } from "../connectionState";
 import { interactAction } from "../interaction";
@@ -1752,24 +1752,10 @@ export default class WorldScene extends Phaser.Scene {
         },
       },
       {
-        startZoom: (onZoomComplete) => {
-          if (reduced) {
-            // Instant cut to the peak zoom, then advance synchronously — the
-            // snapshot/emit/sleep sequence runs exactly as in the animated path.
-            cam.setZoom(ZOOM * PORTAL_ZOOM_FACTOR);
-            onZoomComplete();
-            return;
-          }
-          cam.zoomTo(
-            ZOOM * PORTAL_ZOOM_FACTOR,
-            PORTAL_MS,
-            "Sine.easeIn",
-            false,
-            (_camera: Phaser.Cameras.Scene2D.Camera, progress: number) => {
-              if (progress === 1) onZoomComplete();
-            },
-          );
-        },
+        // Forced, so it interrupts a still-running portal-out pull-back
+        // (reduced motion: instant cut, then the same snapshot/emit/sleep).
+        startZoom: (onZoomComplete) =>
+          startPortalZoom(cam, ZOOM * PORTAL_ZOOM_FACTOR, PORTAL_MS, reduced, onZoomComplete),
         captureSnapshot: (onResult) => {
           try {
             this.game.renderer.snapshot((snap) => {
