@@ -770,6 +770,94 @@ describe("App shell", () => {
     offExit();
   });
 
+  it("a re-sit before the canceled entry's queued op ran plays exactly one entry, for the new attempt", async () => {
+    render(<App />);
+    await enterAndInit();
+    const busEvents: string[] = [];
+    // At each portal-enter, how far the re-sit's media had got: the new
+    // attempt's cinematic must start only after the stand's leave and the
+    // re-sit's join ran, never as the stale attempt-1 op ahead of them.
+    const mediaAtEnter: { leaves: number; joins: number }[] = [];
+    const offEnter = bus.on("portal-enter", () => {
+      busEvents.push("portal-enter");
+      mediaAtEnter.push({
+        leaves: media.roomVideo.leave.mock.calls.length,
+        joins: media.roomVideo.join.mock.calls.length,
+      });
+    });
+    const offVisible = bus.on("meeting-grid-visible", () => busEvents.push("grid-visible"));
+    const roster = [
+      { id: SELF, name: "me" },
+      { id: "p2", name: "bob" },
+    ];
+    // Slow media holds the queue, so attempt 1's enter op stays queued.
+    const gate = deferred();
+    media.worldAudio.stop.mockImplementationOnce(() => gate.promise);
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await waitFor(() => expect(media.worldAudio.stop).toHaveBeenCalledTimes(1));
+    await emit(() => netMock.net.emit("meeting-started", { roomId: "D", participants: roster }));
+    await screen.findByTestId("meeting-overlay");
+
+    // Stand (cancels attempt 1 before its op ran), then sit straight back in.
+    await emit(() => bus.emit("stood"));
+    expect(screen.queryByTestId("meeting-overlay")).toBeNull();
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await emit(() =>
+      netMock.net.emit("meeting-participant-joined", {
+        roomId: "D",
+        participant: { id: SELF, name: "me" },
+        participants: roster,
+      }),
+    );
+    await screen.findByTestId("meeting-overlay");
+
+    // Drain: attempt 1's op must skip; only attempt 2 plays its Phase A.
+    gate.resolve();
+    await waitFor(() => expect(busEvents).toContain("portal-enter"));
+    expect(busEvents).toEqual(["portal-enter"]);
+    expect(mediaAtEnter).toEqual([{ leaves: 1, joins: 2 }]);
+
+    // Attempt 2 completes normally and releases the queue behind it.
+    await emit(() => bus.emit("portal-phase-a-done", { image: null }));
+    fireEvent.click(screen.getByText("burst-covered"));
+    await waitFor(() =>
+      expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("true"),
+    );
+    const drained = vi.fn();
+    await emit(() => bus.emit("meeting-media-retry", { done: drained }));
+    await waitFor(() => expect(drained).toHaveBeenCalled());
+    expect(busEvents).toEqual(["portal-enter", "grid-visible"]);
+    offEnter();
+    offVisible();
+  });
+
+  it("a Phase A completion with no entry op holding the queue reveals nothing", async () => {
+    render(<App />);
+    await enterAndInit();
+    const visible = vi.fn();
+    const offVisible = bus.on("meeting-grid-visible", visible);
+    const gate = deferred();
+    media.worldAudio.stop.mockImplementationOnce(() => gate.promise);
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await emit(() =>
+      netMock.net.emit("meeting-started", {
+        roomId: "D",
+        participants: [
+          { id: SELF, name: "me" },
+          { id: "p2", name: "bob" },
+        ],
+      }),
+    );
+    await screen.findByTestId("meeting-overlay");
+    // The entry op is still queued: a stray completion plus Phase B is not a reveal.
+    await emit(() => bus.emit("portal-phase-a-done", { image: null }));
+    fireEvent.click(screen.getByText("burst-covered"));
+    expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("false");
+    expect(visible).not.toHaveBeenCalled();
+    gate.resolve();
+    offVisible();
+  });
+
   it("re-sitting during portal-out mounts a fresh overlay that charges again", async () => {
     render(<App />);
     await enterAndInit();

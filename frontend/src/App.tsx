@@ -459,17 +459,20 @@ export default function App() {
     let meetingState: MeetingUiState = MEETING_NONE;
     let handoff: HandoffState = HANDOFF_IDLE;
     let lastSelfScreen: { sx: number; sy: number } | null = null;
-    // Settles the in-flight Phase A wait (see armPortalEnter below). Non-null
-    // exactly while Phaser's cinematic is pending its media-queue op; called on
-    // Phase A completion, on cancellation (portal-out) and on unmount, so the
-    // held queue op can never hang. `phaseACanceled` covers the race where a
-    // leave arrives BEFORE the queued enter op has even started: the op then
-    // resolves immediately and never emits portal-enter (no cinematic to a
-    // world we already left — the wedge this fix kills).
-    let settlePhaseA: (() => void) | null = null;
-    let phaseACanceled = false;
-    // Bumped on every portal-in (see PortalState.attempt).
+    // Bumped on every portal-in (see PortalState.attempt). The queued enter
+    // op, its Phase A completion and its cancellation all carry this id.
     let portalAttempt = 0;
+    // The in-flight Phase A: the attempt whose enter op emitted portal-enter
+    // and now holds the media queue, plus its release. Non-null exactly while
+    // that op is pending; released on Phase A completion, on cancellation
+    // (portal-out) and on unmount, so the held queue op can never hang.
+    let phaseA: { attempt: number; settle: () => void } | null = null;
+    // Every attempt up to this id has been settled (completed or canceled). An
+    // enter op that only starts after its attempt was settled, or after a newer
+    // attempt superseded it, resolves at once and never emits portal-enter: no
+    // cinematic into a world we already left, and no stale entry standing in
+    // for a re-sit's real one.
+    let settledThrough = 0;
     const offMeetingPositions = bus.on(
       "positions",
       (p: { players: { self: boolean; sx?: number; sy?: number }[] }) => {
@@ -488,27 +491,30 @@ export default function App() {
     // and the op HOLDS the queue until Phase A COMPLETES (portal-phase-a-done)
     // or is CANCELED. Resolving early would let a queued portal-exit overtake
     // the still-running zoom, whose late snapshot/sleep would freeze the world.
-    // If a leave already fired before this op runs (phaseACanceled), it resolves
+    // If its attempt was settled or superseded before this op runs, it resolves
     // at once and never emits portal-enter — no cinematic into a world we left.
     const armPortalEnter = () => {
-      phaseACanceled = false;
       portalAttempt += 1;
+      const attempt = portalAttempt;
       setPortal({
         backdrop: null,
         revealed: false,
         seat: lastSelfScreen,
-        attempt: portalAttempt,
+        attempt,
       });
       transition(
         () =>
           new Promise<void>((resolve) => {
-            if (phaseACanceled) {
+            if (attempt !== portalAttempt || attempt <= settledThrough) {
               resolve();
               return;
             }
-            settlePhaseA = () => {
-              settlePhaseA = null;
-              resolve();
+            phaseA = {
+              attempt,
+              settle: () => {
+                phaseA = null;
+                resolve();
+              },
             };
             bus.emit("portal-enter");
           }),
@@ -521,8 +527,8 @@ export default function App() {
       handoff = d.state;
       if (d.enter) armPortalEnter();
       if (d.settle) {
-        phaseACanceled = true;
-        settlePhaseA?.();
+        settledThrough = portalAttempt;
+        phaseA?.settle();
       }
       if (d.reveal) reveal();
       if (d.exit) {
@@ -531,7 +537,7 @@ export default function App() {
         // sequencer — it used to wait behind the server round trip and the
         // LiveKit disconnect. Safe out of order: the scene's portal-generation
         // guard makes an abandoned cinematic's late callbacks inert, and a
-        // not-yet-started enter op sees `phaseACanceled` (settled above).
+        // not-yet-started enter op sees `settledThrough` (settled above).
         setPortal(null);
         bus.emit("meeting-grid-hidden");
         bus.emit("portal-exit");
@@ -542,7 +548,13 @@ export default function App() {
     burstCovered.current = (attempt) => {
       if (attempt === portalAttempt) applyHandoff("b-ready");
     };
+    // Phase A completion belongs to the attempt whose op holds the queue (a
+    // new attempt arms only from idle, after the previous one was settled, so
+    // that is always the current one). With no op holding, there is no
+    // in-flight entry to complete: a late or stray completion never reveals
+    // an overlay whose own entry has not run yet.
     const offPhaseADone = bus.on("portal-phase-a-done", (p: { image: HTMLCanvasElement | null }) => {
+      if (!phaseA) return;
       setPortal((prev) => (prev ? { ...prev, backdrop: p.image } : prev));
       applyHandoff("a-done");
     });
@@ -584,7 +596,7 @@ export default function App() {
       // Never let teardown wait on an abandoned cinematic (releases the held
       // Phase A op via the machine's `settle`).
       applyHandoff("teardown");
-      settlePhaseA?.();
+      phaseA?.settle();
       burstCovered.current = () => {};
       void mediaTransition.finally(async () => {
         await roomVideo.leave();
