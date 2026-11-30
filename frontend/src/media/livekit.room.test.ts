@@ -306,6 +306,66 @@ describe("RoomVideo join invalidated by leave (PR 183 review: retry after leavin
     expect(lk.localParticipant.setCameraEnabled).not.toHaveBeenCalled();
   });
 
+  it("abandon during a Retry's connect publishes nothing and closes the late connection", async () => {
+    setMediaPrefs({ micOn: true, camOn: true });
+    await roomVideo.join("9");
+    let finishConnect: () => void = () => {};
+    lk.connect.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishConnect = resolve;
+        }),
+    );
+    lk.localParticipant.setMicrophoneEnabled.mockClear();
+    lk.localParticipant.setCameraEnabled.mockClear();
+    const retrying = roomVideo.retry();
+    await vi.waitFor(() => expect(lk.connect).toHaveBeenCalledTimes(2));
+    lk.disconnect.mockClear();
+
+    roomVideo.abandon();
+    // The half-open retry room is cut synchronously, not after the queue drains.
+    expect(lk.disconnect).toHaveBeenCalledTimes(1);
+    expect(roomVideo.getStatus()).toBe("idle");
+    finishConnect();
+    await retrying;
+
+    expect(lk.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(lk.localParticipant.setCameraEnabled).not.toHaveBeenCalled();
+    expect(roomVideo.getStatus()).toBe("idle");
+    // The ordered leave still unwinds the room.
+    await roomVideo.leave();
+    expect(roomVideo.lkRoom).toBeNull();
+  });
+
+  it("abandon during the publish step stops the mic from following the camera", async () => {
+    setMediaPrefs({ micOn: true, camOn: true });
+    let finishCam: () => void = () => {};
+    lk.localParticipant.setCameraEnabled.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishCam = resolve;
+        }),
+    );
+    const joining = roomVideo.join("9");
+    await vi.waitFor(() => expect(lk.localParticipant.setCameraEnabled).toHaveBeenCalled());
+    roomVideo.abandon();
+    expect(lk.disconnect).toHaveBeenCalledTimes(1);
+    finishCam();
+    await joining;
+    expect(lk.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+  });
+
+  it("abandon's own disconnect is not reported as a failed drop, and retry is then a no-op", async () => {
+    await roomVideo.join("9");
+    lk.disconnect.mockImplementationOnce(async () => lk.handlers.get("disconnected")?.());
+    roomVideo.abandon();
+    await Promise.resolve();
+    expect(roomVideo.getStatus()).toBe("idle");
+    lk.connect.mockClear();
+    await roomVideo.retry();
+    expect(lk.connect).not.toHaveBeenCalled();
+  });
+
   it("retry after the player left is a no-op", async () => {
     lk.connect.mockRejectedValueOnce(new Error("no route"));
     await roomVideo.join("7");

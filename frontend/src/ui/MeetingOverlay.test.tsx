@@ -384,6 +384,8 @@ describe("MeetingOverlay", () => {
 
     it("says so when the server never echoes a signal (older backend), and recovers on an echo", () => {
       vi.useFakeTimers();
+      // After a quiet minute (no earlier send can hold the server's rate window).
+      vi.setSystemTime(Date.now() + 60_000);
       try {
         renderOverlay(true);
         const hand = () => screen.getByTestId("meeting-hand-toggle");
@@ -402,6 +404,46 @@ describe("MeetingOverlay", () => {
         deliverSignal({ roomId: "1", id: "me", name: "raja", signal: { kind: "hand", raised: true } });
         expect(hand().getAttribute("data-signals")).toBe("supported");
         expect(hand().getAttribute("aria-pressed")).toBe("true");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a re-entry right after a burst of signals does not call a relaying server unsupported", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(Date.now() + 60_000);
+      const deliverToLatest = (msg: unknown) => {
+        const call = net.on.mock.calls.findLast((c) => c[0] === SERVER_EVENTS.meetingSignal);
+        const handler = call?.[1] as ((m: unknown) => void) | undefined;
+        if (!handler) throw new Error("meeting-signal handler not registered");
+        act(() => handler(msg));
+      };
+      const warning = "Hands and reactions aren't available on this server yet";
+      try {
+        // First meeting: the server relays (echo), then the player leaves.
+        const first = renderOverlay(true);
+        fireEvent.click(screen.getByTestId("meeting-hand-toggle"));
+        deliverToLatest({ roomId: "1", id: "me", name: "raja", signal: { kind: "hand", raised: true } });
+        expect(screen.getByTestId("meeting-hand-toggle").getAttribute("data-signals")).toBe("supported");
+        first.unmount();
+
+        // Quick re-entry: a fresh overlay. Its first send lands inside the
+        // server's rate window and is dropped silently: no echo.
+        act(() => vi.advanceTimersByTime(2_000));
+        renderOverlay(true);
+        const hand = () => screen.getByTestId("meeting-hand-toggle");
+        fireEvent.click(hand());
+        expect(hand().getAttribute("data-signals")).toBe("pending");
+        act(() => vi.advanceTimersByTime(5_000));
+        expect(hand().getAttribute("data-signals")).toBe("unknown");
+        expect(screen.queryByText(warning)).toBeNull();
+
+        // A send after a quiet window that still gets no echo IS conclusive.
+        act(() => vi.advanceTimersByTime(12_000));
+        fireEvent.click(hand());
+        act(() => vi.advanceTimersByTime(5_000));
+        expect(hand().getAttribute("data-signals")).toBe("unsupported");
+        expect(screen.getByText(warning)).toBeTruthy();
       } finally {
         vi.useRealTimers();
       }
