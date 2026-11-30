@@ -7,10 +7,13 @@ import {
   expireBurst,
   handPosition,
   latestBurstById,
+  nextSignalSupport,
   nextSpotlight,
   pruneSignals,
   speakingSummary,
   type MeetingSignalsState,
+  type SignalSupport,
+  type SignalSupportEvent,
 } from "./meetingSignals";
 
 const hand = (id: string, raised: boolean): MeetingSignalMessage => ({
@@ -125,5 +128,25 @@ describe("speakingSummary", () => {
     [["A", "B", "C", "D"], "A, B and 2 more are speaking"],
   ])("%j → %s", (names, out) => {
     expect(speakingSummary(names)).toBe(out);
+  });
+});
+
+describe("nextSignalSupport (old servers drop meeting-signal silently)", () => {
+  const table: [SignalSupport, SignalSupportEvent, SignalSupport][] = [
+    ["unknown", "sent", "pending"],
+    ["unknown", "echo", "supported"],
+    ["unknown", "deadline", "unknown"],
+    ["pending", "sent", "pending"],
+    ["pending", "echo", "supported"],
+    ["pending", "deadline", "unsupported"],
+    ["supported", "sent", "supported"],
+    ["supported", "echo", "supported"],
+    ["supported", "deadline", "supported"],
+    ["unsupported", "sent", "pending"],
+    ["unsupported", "echo", "supported"],
+    ["unsupported", "deadline", "unsupported"],
+  ];
+  it.each(table)("%s + %s -> %s", (state, event, next) => {
+    expect(nextSignalSupport(state, event)).toBe(next);
   });
 });

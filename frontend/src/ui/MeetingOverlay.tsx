@@ -39,6 +39,7 @@ import {
   type MeetingParticipant,
   type MeetingReaction,
   type MeetingSignalMessage,
+  type MeetingSignalPayload,
 } from "@metaverse/shared";
 import { bus } from "../game/eventBus";
 import { chatCooldownNotice } from "../game/chatCooldown";
@@ -52,13 +53,16 @@ import { peopleOrder, rosterChangeText, rosterChanges } from "../game/meetingRos
 import {
   BURST_MS,
   EMPTY_SIGNALS,
+  SIGNAL_ECHO_DEADLINE_MS,
   applySignal,
   expireBurst,
   handPosition,
   latestBurstById,
+  nextSignalSupport,
   nextSpotlight,
   pruneSignals,
   speakingSummary,
+  type SignalSupport,
 } from "../game/meetingSignals";
 import { adminPanelView } from "../game/roomAccess";
 import { PORTAL_CHARGE_MS, PORTAL_OPEN_EASING, PORTAL_OPEN_MS, clampOrigin, portalWindow } from "../game/portalReveal";
@@ -280,11 +284,23 @@ export default function MeetingOverlay({
   // meetingSignals module). Ephemeral like the chat: owned for the meeting's life.
   const [rawSignals, setSignals] = useState(EMPTY_SIGNALS);
   const [reactOpen, setReactOpen] = useState(false);
+  // Does this server relay signals? An older backend drops them silently, so
+  // the first send arms a deadline for our own echo (pure nextSignalSupport).
+  const [signalSupport, setSignalSupport] = useState<SignalSupport>("unknown");
+  useEffect(() => {
+    if (signalSupport !== "pending") return;
+    const id = window.setTimeout(() => {
+      setSignalSupport((s) => nextSignalSupport(s, "deadline"));
+      setToast({ id: Date.now(), text: "Hands and reactions aren't available on this server yet" });
+    }, SIGNAL_ECHO_DEADLINE_MS);
+    return () => window.clearTimeout(id);
+  }, [signalSupport]);
   useEffect(() => {
     const net = sharedNet();
     const timers = new Set<number>();
     const off = net.on(SERVER_EVENTS.meetingSignal, (msg: MeetingSignalMessage) => {
       bus.emit(SERVER_EVENTS.meetingSignal, msg);
+      if (msg.id === selfId) setSignalSupport((s) => nextSignalSupport(s, "echo"));
       setSignals((prev) => applySignal(prev, msg));
       if (msg.signal.kind === "reaction") {
         // Expire after the float-up animation. Every burst lives BURST_MS and
@@ -308,9 +324,13 @@ export default function MeetingOverlay({
   // the same state when nothing changed).
   const live = pruneSignals(rawSignals, participants.map((p) => p.id));
   const myHand = handPosition(live, selfId);
-  const toggleHand = () => sharedNet().meetingSignal({ kind: "hand", raised: myHand === null });
+  const sendSignal = (signal: MeetingSignalPayload) => {
+    sharedNet().meetingSignal(signal);
+    setSignalSupport((s) => nextSignalSupport(s, "sent"));
+  };
+  const toggleHand = () => sendSignal({ kind: "hand", raised: myHand === null });
   const sendReaction = (reaction: MeetingReaction) => {
-    sharedNet().meetingSignal({ kind: "reaction", reaction });
+    sendSignal({ kind: "reaction", reaction });
     setReactOpen(false);
   };
 
@@ -519,7 +539,14 @@ export default function MeetingOverlay({
                 onClick={toggleHand}
                 aria-pressed={myHand !== null}
                 aria-label={myHand !== null ? "Lower hand" : "Raise hand"}
-                title={myHand !== null ? "Lower hand (H)" : "Raise hand (H)"}
+                title={
+                  signalSupport === "unsupported"
+                    ? "Raising a hand isn't available on this server yet"
+                    : myHand !== null
+                      ? "Lower hand (H)"
+                      : "Raise hand (H)"
+                }
+                data-signals={signalSupport}
                 data-testid="meeting-hand-toggle"
               >
                 <Hand size={18} aria-hidden="true" />
@@ -531,7 +558,7 @@ export default function MeetingOverlay({
                   onClick={() => setReactOpen((o) => !o)}
                   aria-expanded={reactOpen}
                   aria-label="Send a reaction"
-                  title="React (R)"
+                  title={signalSupport === "unsupported" ? "Reactions aren't available on this server yet" : "React (R)"}
                   data-testid="meeting-react-toggle"
                 >
                   <Smile size={18} aria-hidden="true" />
