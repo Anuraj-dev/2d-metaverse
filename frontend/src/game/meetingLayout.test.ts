@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   arrangeMeeting,
+  bestGridDims,
   fitCells,
   gridDimensions,
   resolveFocusKey,
@@ -133,5 +134,30 @@ describe("fitCells", () => {
   it("returns zero when nothing fits", () => {
     expect(fitCells({ width: 10, height: 10 }, { rows: 0, columns: 0 })).toEqual({ width: 0, height: 0 });
     expect(fitCells({ width: 0, height: 0 }, { rows: 2, columns: 2 })).toEqual({ width: 0, height: 0 });
+  });
+});
+
+describe("bestGridDims", () => {
+  it.each([
+    { name: "unmeasured falls back to near-square", n: 4, c: { width: 0, height: 0 }, out: { rows: 2, columns: 2 } },
+    { name: "zero tiles", n: 0, c: { width: 800, height: 600 }, out: { rows: 0, columns: 0 } },
+    { name: "one tile", n: 1, c: { width: 800, height: 600 }, out: { rows: 1, columns: 1 } },
+    { name: "portrait phone stacks 2", n: 2, c: { width: 370, height: 600 }, out: { rows: 2, columns: 1 } },
+    { name: "portrait phone stacks 4", n: 4, c: { width: 370, height: 700 }, out: { rows: 4, columns: 1 } },
+    { name: "wide desktop puts 2 side by side", n: 2, c: { width: 1400, height: 600 }, out: { rows: 1, columns: 2 } },
+    { name: "desktop 4 as 2x2", n: 4, c: { width: 1060, height: 600 }, out: { rows: 2, columns: 2 } },
+    { name: "ultra-wide 3 in a row", n: 3, c: { width: 2400, height: 500 }, out: { rows: 1, columns: 3 } },
+  ])("$name", ({ n, c, out }) => {
+    expect(bestGridDims(n, c, 16 / 9, 12)).toEqual(out);
+  });
+
+  it("never loses tile area against the near-square default", () => {
+    for (const n of [1, 2, 3, 5, 7, 9, 12]) {
+      for (const c of [{ width: 390, height: 700 }, { width: 1280, height: 640 }, { width: 900, height: 900 }]) {
+        const best = fitCells(c, bestGridDims(n, c, 16 / 9, 12), 16 / 9, 12);
+        const square = fitCells(c, gridDimensions(n), 16 / 9, 12);
+        expect(best.width * best.height).toBeGreaterThanOrEqual(square.width * square.height);
+      }
+    }
   });
 });

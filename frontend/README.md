@@ -146,6 +146,7 @@ into the modules).
 | `game/audioZones.ts` | room rects → audio zones; (my zone, their zone, distance) → volume |
 | `game/interactables.ts` | Tiled objects → interactable defs + hit test |
 | `game/meetingUi.ts` | server meeting-lifecycle events → client meeting state + portal-in/out actions |
+| `game/meetingRoster.ts` | meeting roster diffs (join/leave copy), People-panel order, per-player tile tint, avatar scale |
 | `game/portalHandoff.ts` | Phase A/B portal handoff (reveal exactly once, either completion order) |
 | `game/portalCinematic.ts` | Phase A generation guard + effect-injected sequence driver (`runPortalCinematic`): which async cinematic callbacks may still capture/finish/sleep, and the zoom→capture→finish wiring |
 | `media/mediaLogic.ts` | room-name builders, track attach/surface/detach routing, zone-aware proximity-volume map |
@@ -537,11 +538,39 @@ line out **per-participant socket** (never the room channel), so an unseated
 occupant sharing the room zone can't eavesdrop; the client only supplies `text`
 (no roomId to spoof) via `net.meetingChat`, and the sender's own line echoes back
 on the same path. The pure reducer just appends relayed lines (stamping a stable
-key + own-message flag) and caps history; the transcript is **ephemeral** — App
-clears it whenever it isn't in a meeting, so nothing bleeds between meetings (a
+key + own-message flag) and caps history; the transcript is **ephemeral** — the
+overlay owns it for the meeting's lifetime, so nothing bleeds between meetings (a
 latecomer gets no backlog). Length reuses `LIMITS.chatTextMax`; the server
 rate-limits per player (`RATE_LIMITS.meetingChat*`). Wire shapes live in
 `@metaverse/shared` (`meetingChatSchema` / `meetingChatMessageSchema`).
+
+**Meeting room surface** (pixel-paper, matches the in-world HUD — see
+`docs/DESIGN.md` → _Meeting room_): one paper top bar (room name, live dot +
+elapsed timer, participant face stack, the admin chip + door switch, People /
+Chat toggles with badges, Leave); framed tiles on a stable per-player tinted
+"floor" (`game/meetingRoster.tileTint`) with integer-scaled pixel avatars
+(`avatarScaleFor`), paper nameplates (you / admin star / mic-off / talking
+bars), a hover "Spotlight / Pin" affordance and a mirrored self camera. The
+grid shape is picked by `game/meetingLayout.bestGridDims` — the rows×columns
+with the largest tiles for the container, so phones stack and desktops go side
+by side. A side panel holds **Chat** (grouped runs, your lines on the right,
+join/leave system lines) and **People** (you, admin, everyone; the admin also
+gets the door switch + approve/deny there). Join/leave diffs come from the pure
+`rosterChanges`/`rosterChangeText`; a solo hint explains how others join.
+
+**Room admin docking (no overlap)**: room-admin state lives in one ref-counted
+external store (`ui/roomAdminStore.ts`) held live by the in-world
+`RoomAdminPanel` (App's top-centre HUD stack, with the room toast and the
+meeting countdown — one column, never overlapping). While the meeting grid is
+up the world card steps aside and the overlay renders the same state docked in
+its top bar / People panel; pending knocks surface as toasts over the grid
+until People is open. Shared approve/deny rows + the door switch:
+`ui/KnockRequests.tsx`.
+
+**Dev sandbox**: the mock net plays a meeting when you sit in a room seat
+(countdown → start → a latecomer → a chat line), and App's media sequencer runs
+with no-op transports in mock mode, so the whole portal + meeting surface is
+reachable with `npm run dev` (no backend, no LiveKit).
 
 **Resource policy**: the captured frame — blurred + darkened — IS the world
 for the meeting's duration; the Phaser scene is asleep (no render loop), so an

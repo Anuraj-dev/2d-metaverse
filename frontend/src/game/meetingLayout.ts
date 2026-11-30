@@ -137,3 +137,29 @@ export function fitCells(
   }
   return { width: Math.floor(width), height: Math.floor(height) };
 }
+
+/**
+ * The rows×columns that give the LARGEST aspect-preserving tiles for `n` tiles
+ * in `container` — so a portrait phone stacks tiles in one column while a wide
+ * desktop lays them out side by side. Falls back to the near-square
+ * `gridDimensions(n)` when the container has not been measured yet. Ties keep
+ * the fewer-columns option (stable reading order, less reflow).
+ */
+export function bestGridDims(n: number, container: Size, aspect = TILE_ASPECT, gap = 0): GridDims {
+  if (n <= 0) return { rows: 0, columns: 0 };
+  if (container.width <= 0 || container.height <= 0) return gridDimensions(n);
+  let best: GridDims = gridDimensions(n);
+  let bestArea = -1;
+  for (let columns = 1; columns <= n; columns += 1) {
+    const rows = Math.ceil(n / columns);
+    // Skip shapes with an entirely empty last row (never better, just sparser).
+    if ((rows - 1) * columns >= n) continue;
+    const cell = fitCells(container, { rows, columns }, aspect, gap);
+    const area = cell.width * cell.height;
+    if (area > bestArea) {
+      bestArea = area;
+      best = { rows, columns };
+    }
+  }
+  return best;
+}

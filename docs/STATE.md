@@ -1,7 +1,8 @@
 # 2D Metaverse — State
-> **hyprverse**: a private student social world with spatial media, meeting rooms, stage, arcade, and board tables. · Last checkpoint: 2026-08-08
+> **hyprverse**: a private student social world with spatial media, meeting rooms, stage, arcade, and board tables. · Last checkpoint: 2026-11-30
 
 ## 🚧 In progress / next
+- Branch `ccr-a7cc07b2-gwgstv`: meeting room + room-admin UX overhaul (pixel-paper meeting surface, admin controls docked in meetings, top-centre HUD stack, mock-mode meetings). Needs the real E2E job before merge. Log: `docs/sessions/2026-11-30.md`.
 - PR #174 (`feat/restore-white-snake`) merged as `3701d473` from head `21e6dec`; no active work remains from this session.
 - Resume spec 27 tickets #165–#166 (`docs/specs/27-arcade-2.md`, parent #162). Parked: remaining PRD 25 frontier (#107, #117, #108, #118–#121, #124/#125, #127–#132).
 - Next concrete step: choose the next queued spec-27 ticket or a new user task.
@@ -38,6 +39,8 @@
 - Merge gate: exact-head CI green (incl. E2E) plus the current PR's unresolved-review verdict; full local suites prohibited on Raja's machine.
 
 ## Gotchas
+- Room-admin state is ONE store (`frontend/src/ui/roomAdminStore.ts`) held live by `RoomAdminPanel`; the meeting overlay only reads it. Don't add a second subscriber that re-emits `knock-received`/`admin-promoted`.
+- Top-centre HUD items go inside App's `.hud-top-stack` column (no absolute positioning of their own), or they will overlap again.
 - A solid prop body is bottom-anchored and extends above its authored tile. Connectivity is not enough: E2E helpers walk straight swept corridors, so map changes require the real E2E job.
 - `WorldScene` draws a fallback room table only when no authored solid occupies the seat centroid; preserve that guard.
 - Generated campus artifacts must come from `cd frontend && python3 scripts/gen_campus.py`, never hand edits.

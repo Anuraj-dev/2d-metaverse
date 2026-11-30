@@ -135,6 +135,12 @@ A countdown appears; if everyone stays seated it starts automatically. A late ar
 place. Standing up (or disconnecting past a grace window) leaves the meeting; the last person leaving ends
 it.
 
+Inside, the top bar names the room and shows the elapsed time and who is there; the side panel has
+**Chat** (meeting-only, gone when it ends) and **People** (everyone, with You/Admin tags). Click a tile to
+spotlight it, click again to unpin. The room admin keeps their door switch and approve/deny prompts in the
+meeting's top bar and People tab, so knocks never cover the grid. In `npm run dev` (mock mode) sitting in any
+room seat plays a demo meeting.
+
 **Status & caveats:** Live. All start/join/leave/end rules live in exactly one pure state machine,
 `backend/src/meeting.ts` (exhaustively tested in `backend/test/meeting.test.ts`) — never re-derived in
 socket handlers or frontend. `backend/src/meeting-manager.ts` is the side-effect shell (countdown timers,

@@ -44,14 +44,35 @@ describe("MockNet", () => {
     net.on<{ knocks: { id: string }[] }>("knock-pending", (p) => pending.push(p));
     net.connect("tok", "1");
     net.knock("1");
-    // Immediate: you walk in as admin.
+    // Immediate: you walk in; the admin seed follows a beat later, in the
+    // server's order (admitted first, then the room-scoped admin broadcast).
     expect(results[0]).toMatchObject({ roomId: "1", result: "approved" });
+    expect(admins).toHaveLength(0);
+    vi.advanceTimersByTime(60);
     expect(admins[0]?.admin?.id).toBe(net.selfId);
     // A demo visitor knocks after a beat; approving clears the queue.
-    vi.advanceTimersByTime(2600);
+    vi.advanceTimersByTime(2540);
     expect(pending.at(-1)?.knocks.length).toBe(1);
     net.approveKnock("1", "npc1");
     expect(pending.at(-1)?.knocks.length).toBe(0);
+    net.disconnect();
+  });
+
+  it("plays a sandbox meeting when you sit, and portals you out when you stand", () => {
+    const net: Net = new MockNet();
+    const seen: string[] = [];
+    for (const e of ["meeting-countdown", "meeting-started", "meeting-participant-joined", "meeting-participant-left"]) {
+      net.on(e, () => seen.push(e));
+    }
+    net.connect("tok", "1");
+    net.sit("1", 0);
+    expect(seen).toEqual(["meeting-countdown"]);
+    vi.advanceTimersByTime(2000);
+    expect(seen).toEqual(["meeting-countdown", "meeting-started"]);
+    vi.advanceTimersByTime(6000);
+    expect(seen).toContain("meeting-participant-joined");
+    net.stand();
+    expect(seen.at(-1)).toBe("meeting-participant-left");
     net.disconnect();
   });
 

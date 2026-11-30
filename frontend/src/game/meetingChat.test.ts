@@ -4,6 +4,8 @@ import {
   EMPTY_MEETING_CHAT,
   MEETING_CHAT_MAX_LINES,
   appendMeetingChat,
+  appendMeetingSystem,
+  continuesRun,
   emptyMeetingChat,
   setMeetingChatOpen,
   type MeetingChatState,
@@ -89,5 +91,33 @@ describe("meeting chat open/unread (PRD 23)", () => {
     state = setMeetingChatOpen(state, true);
     expect(state.unread).toBe(0);
     expect(state.open).toBe(true);
+  });
+});
+
+describe("appendMeetingSystem + continuesRun", () => {
+  it("appends a system line that never bumps unread", () => {
+    const closed = emptyMeetingChat(false);
+    const next = appendMeetingSystem(closed, "Mei joined");
+    expect(next.lines).toEqual([{ key: 0, senderId: "", name: "", text: "Mei joined", self: false, system: true }]);
+    expect(next.unread).toBe(0);
+    expect(next.nextKey).toBe(1);
+  });
+
+  it("caps history like relayed lines", () => {
+    let s: MeetingChatState = EMPTY_MEETING_CHAT;
+    for (let i = 0; i < MEETING_CHAT_MAX_LINES + 3; i += 1) s = appendMeetingSystem(s, `n${i}`);
+    expect(s.lines).toHaveLength(MEETING_CHAT_MAX_LINES);
+    expect(s.lines[0]?.text).toBe("n3");
+  });
+
+  it.each([
+    { name: "no previous line", prev: undefined, line: { senderId: "a" }, out: false },
+    { name: "same sender", prev: { senderId: "a" }, line: { senderId: "a" }, out: true },
+    { name: "different sender", prev: { senderId: "a" }, line: { senderId: "b" }, out: false },
+    { name: "after a system line", prev: { senderId: "", system: true as const }, line: { senderId: "" }, out: false },
+    { name: "a system line itself", prev: { senderId: "" }, line: { senderId: "", system: true as const }, out: false },
+  ])("continuesRun: $name", ({ prev, line, out }) => {
+    const base = { key: 0, name: "n", text: "t", self: false };
+    expect(continuesRun(prev ? { ...base, ...prev } : undefined, { ...base, ...line })).toBe(out);
   });
 });

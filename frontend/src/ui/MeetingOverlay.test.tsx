@@ -118,18 +118,62 @@ describe("MeetingOverlay", () => {
     renderOverlay(true);
     // Default open.
     expect(screen.getByTestId("meeting-chat")).toBeTruthy();
-    // Close it — the panel collapses to a launcher.
+    // Close it — the grid reclaims the width; the top-bar toggle remains.
     fireEvent.click(screen.getByTestId("meeting-chat-close"));
     expect(screen.queryByTestId("meeting-chat")).toBeNull();
-    const launcher = screen.getByTestId("meeting-chat-open");
-    expect(launcher).toBeTruthy();
+    const toggle = screen.getByTestId("meeting-chat-toggle");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
     // A message arriving while closed bumps the unread badge…
     deliverChat("hi there");
-    expect(screen.getByTestId("meeting-chat-open").textContent).toContain("1");
-    // …and reopening clears it.
-    fireEvent.click(screen.getByTestId("meeting-chat-open"));
+    expect(toggle.textContent).toContain("1");
+    expect(toggle.getAttribute("aria-label")).toBe("Chat, 1 unread");
+    // …and reopening clears it (and focuses the composer).
+    fireEvent.click(toggle);
     expect(screen.getByTestId("meeting-chat")).toBeTruthy();
-    expect(screen.queryByTestId("meeting-chat-open")).toBeNull();
+    expect(screen.getByTestId("meeting-chat-toggle").textContent).not.toContain("1");
+    expect(document.activeElement).toBe(screen.getByTestId("meeting-chat-input"));
+  });
+
+  it("switches the side panel to People: everyone listed, you first", () => {
+    renderOverlay(true);
+    fireEvent.click(screen.getByTestId("meeting-people-toggle"));
+    const people = screen.getByTestId("meeting-people");
+    expect(screen.queryByTestId("meeting-chat")).toBeNull();
+    const names = Array.from(people.querySelectorAll(".meeting-person-name")).map((n) => n.textContent);
+    expect(names).toEqual(["raja", "bob"]);
+    expect(people.textContent).toContain("You");
+  });
+
+  it("names the room in the top bar", () => {
+    render(
+      <MeetingOverlay
+        roomId="1"
+        backdrop={null}
+        revealed
+        participants={roster}
+        selfId="me"
+        seat={null}
+        onBurstCovered={() => {}}
+      />,
+    );
+    expect(screen.getByText("Mandakini Hostel · Room 1")).toBeTruthy();
+  });
+
+  it("announces roster changes with a toast and a chat system line", () => {
+    const { rerender } = renderOverlay(true);
+    const props = {
+      backdrop: null,
+      revealed: true,
+      selfId: "me",
+      seat: { sx: 100, sy: 120 },
+      onBurstCovered: () => {},
+    };
+    rerender(<MeetingOverlay {...props} participants={[...roster, { id: "p3", name: "mei" }]} />);
+    expect(screen.getAllByText("mei joined").length).toBe(2); // toast + system line
+    rerender(<MeetingOverlay {...props} participants={[{ id: "me", name: "raja" }]} />);
+    expect(screen.getAllByText("bob and mei left").length).toBeGreaterThan(0);
+    // Alone now: the solo hint explains how others join.
+    expect(screen.getByText("You're the only one here")).toBeTruthy();
   });
 
   it("surfaces a meeting-chat cooldown notice with retry timing (not a silent drop)", () => {
@@ -154,6 +198,12 @@ describe("MeetingOverlay", () => {
     // A fresh overlay in the same session honours the remembered closed state.
     renderOverlay(true);
     expect(screen.queryByTestId("meeting-chat")).toBeNull();
-    expect(screen.getByTestId("meeting-chat-open")).toBeTruthy();
+    expect(screen.getByTestId("meeting-chat-toggle")).toBeTruthy();
+  });
+
+  it("still honours the legacy closed-chat preference", () => {
+    sessionStorage.setItem("meeting-chat-open", "0");
+    renderOverlay(true);
+    expect(screen.queryByTestId("meeting-chat")).toBeNull();
   });
 });

@@ -23,6 +23,8 @@ export interface MeetingChatLine {
   text: string;
   /** True when the local player sent this line. */
   self: boolean;
+  /** Set on a local system notice ("Mei joined"); absent on relayed messages. */
+  system?: true;
 }
 
 export interface MeetingChatState {
@@ -77,6 +79,27 @@ export function appendMeetingChat(
     // The local player's own line never counts as unread (they just sent it).
     unread: state.open || line.self ? state.unread : state.unread + 1,
   };
+}
+
+function capped(lines: MeetingChatLine[]): MeetingChatLine[] {
+  return lines.length > MEETING_CHAT_MAX_LINES ? lines.slice(lines.length - MEETING_CHAT_MAX_LINES) : lines;
+}
+
+/**
+ * Append a local system notice (join/leave). Never counts as unread — the
+ * meeting overlay surfaces those transitions with its own transient toast.
+ */
+export function appendMeetingSystem(state: MeetingChatState, text: string): MeetingChatState {
+  const line: MeetingChatLine = { key: state.nextKey, senderId: "", name: "", text, self: false, system: true };
+  return { ...state, lines: capped([...state.lines, line]), nextKey: state.nextKey + 1 };
+}
+
+/**
+ * Whether `line` continues a run from the same sender (the renderer then omits
+ * the repeated name header, chat-app style). System lines break runs.
+ */
+export function continuesRun(prev: MeetingChatLine | undefined, line: MeetingChatLine): boolean {
+  return prev !== undefined && !prev.system && !line.system && prev.senderId === line.senderId;
 }
 
 /** Open or close the panel; opening clears the unread badge. */

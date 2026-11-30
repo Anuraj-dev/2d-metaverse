@@ -50,6 +50,27 @@ const GameCanvas = lazy(() => import("./game/GameCanvas"));
 // The meeting surface (motion + LiveKit React components) loads only when a
 // portal actually fires, keeping the entry chunk inside the bundle budget.
 const MeetingOverlay = lazy(() => import("./ui/MeetingOverlay"));
+
+/** LiveKit transports used by the media sequencer (only the methods App calls). */
+interface MediaTransports {
+  worldAudio: Pick<typeof worldAudio, "start" | "stop">;
+  roomVideo: Pick<typeof roomVideo, "join" | "leave">;
+  stageVideo: Pick<typeof stageVideo, "joinAsAudience" | "leave" | "goLive" | "goOffAir">;
+}
+const LIVE_MEDIA: MediaTransports = { worldAudio, roomVideo, stageVideo };
+/** Dev mock sandbox: same surface, no transport (there is no LiveKit server).
+ *  Stage on/off-air handlers return early in mock, so goLive never runs. */
+const noop = async (): Promise<void> => {};
+const MOCK_MEDIA: MediaTransports = {
+  worldAudio: { start: noop, stop: noop },
+  roomVideo: { join: noop, leave: noop },
+  stageVideo: {
+    joinAsAudience: noop,
+    leave: noop,
+    goLive: () => Promise.reject(new Error("stage is unavailable in the mock sandbox")),
+    goOffAir: () => Promise.reject(new Error("stage is unavailable in the mock sandbox")),
+  },
+};
 // The arcade overlay + its game modules load only when a cabinet is opened,
 // keeping snake/flappy out of the entry chunk (bundle budget).
 const ArcadeOverlay = lazy(() => import("./ui/arcade/ArcadeOverlay"));
@@ -58,6 +79,9 @@ const ArcadeOverlay = lazy(() => import("./ui/arcade/ArcadeOverlay"));
 const BoardTablePanel = lazy(() => import("./ui/BoardTablePanel"));
 // Room knock/admin HUD (PRD 14): lazy so its code stays out of the entry bundle.
 const RoomAccessLayer = lazy(() => import("./ui/RoomAccessLayer"));
+// Room name/admin card + approve/deny (PRD 14): its own chunk, shared with the
+// meeting overlay's docked admin controls through ui/roomAdminStore.
+const RoomAdminPanel = lazy(() => import("./ui/RoomAdminPanel"));
 // The stage broadcast HUD (on-air prompt/indicator + video grid, PRD 17) is not
 // first-paint critical — lazy-load it so it stays out of the entry chunk.
 const StageScreen = lazy(() => import("./ui/StageScreen"));
@@ -282,10 +306,13 @@ export default function App() {
     };
   }, [entered, selfId]);
 
-  // Real mode: world proximity audio + per-room video, driven by net + seat events.
+  // World proximity audio + per-room video, driven by net + seat events, plus the
+  // meeting lifecycle. The dev mock sandbox has no LiveKit, so media calls become
+  // no-ops there while the meeting/portal choreography still runs end-to-end.
   useEffect(() => {
-    if (!entered || USE_MOCK) return;
+    if (!entered) return;
     const net = sharedNet();
+    const { worldAudio, roomVideo, stageVideo } = USE_MOCK ? MOCK_MEDIA : LIVE_MEDIA;
     let selfId = net.selfId;
     let inPrivateRoom = false;
     let disposed = false;
@@ -357,7 +384,7 @@ export default function App() {
     // must re-mute too, or the world publisher stays hot with no further gesture.
     let stageMicWasOnBeforeLive = false;
     const offOnAir = bus.on("stage-on-air", () => {
-      if (!selfId) return;
+      if (!selfId || USE_MOCK) return;
       transition(async () => {
         const micWasOn = getMediaPrefs().micOn;
         stageMicWasOnBeforeLive = micWasOn;
@@ -375,7 +402,7 @@ export default function App() {
       });
     });
     const offOffAir = bus.on("stage-off-air", () => {
-      if (!selfId) return;
+      if (!selfId || USE_MOCK) return;
       transition(async () => {
         // Consent restore must not depend on transport teardown succeeding —
         // a rejecting disconnect would otherwise leave the world mic hot.
@@ -565,14 +592,23 @@ export default function App() {
         <Suspense fallback={null}>
           <RoomAccessLayer />
         </Suspense>
+        {/* Top-centre HUD stack: room/admin card, room-entry toast and meeting
+            countdown flow in one column so they can never overlap. */}
+        <div className="hud-top-stack">
+          <Suspense fallback={null}>
+            <RoomAdminPanel />
+          </Suspense>
+          <RoomToast />
+          {meeting.status === "countdown" && (
+            <MeetingCountdown durationMs={meeting.durationMs} participants={meeting.participants} selfId={selfId} />
+          )}
+        </div>
         <InteractableModal />
         <Suspense fallback={null}>
           <StageScreen />
         </Suspense>
         <ChatBox />
         <ChatToast />
-        <RoomToast />
-        {meeting.status === "countdown" && <MeetingCountdown durationMs={meeting.durationMs} />}
         {arcade && (
           <Suspense fallback={null}>
             <ArcadeOverlay
@@ -609,6 +645,7 @@ export default function App() {
             <MeetingOverlay
               backdrop={portal.backdrop}
               revealed={portal.revealed}
+              roomId={meeting.roomId}
               participants={meeting.participants}
               selfId={selfId}
               seat={portal.seat}
