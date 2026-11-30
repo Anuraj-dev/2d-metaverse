@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { MeetingSignalMessage } from "@metaverse/shared";
+import { RATE_LIMITS, type MeetingSignalMessage } from "@metaverse/shared";
 import {
   EMPTY_SIGNALS,
   MAX_BURSTS,
+  SIGNAL_QUIET_MS,
   applySignal,
   expireBurst,
   handPosition,
@@ -10,6 +11,7 @@ import {
   nextSignalSupport,
   nextSpotlight,
   pruneSignals,
+  signalProbeConclusive,
   speakingSummary,
   type MeetingSignalsState,
   type SignalSupport,
@@ -139,6 +141,10 @@ describe("nextSignalSupport (old servers drop meeting-signal silently)", () => {
     ["pending", "sent", "pending"],
     ["pending", "echo", "supported"],
     ["pending", "deadline", "unsupported"],
+    ["pending", "inconclusive", "unknown"],
+    ["unknown", "inconclusive", "unknown"],
+    ["supported", "inconclusive", "supported"],
+    ["unsupported", "inconclusive", "unsupported"],
     ["supported", "sent", "supported"],
     ["supported", "echo", "supported"],
     ["supported", "deadline", "supported"],
@@ -148,5 +154,19 @@ describe("nextSignalSupport (old servers drop meeting-signal silently)", () => {
   ];
   it.each(table)("%s + %s -> %s", (state, event, next) => {
     expect(nextSignalSupport(state, event)).toBe(next);
+  });
+});
+
+describe("signalProbeConclusive (the server rate-limits signals silently)", () => {
+  it("is conclusive for the first send of the session", () => {
+    expect(signalProbeConclusive(null, 1_000)).toBe(true);
+  });
+  it("is inconclusive while the previous send's limiter window may still be open", () => {
+    expect(signalProbeConclusive(0, 1_000)).toBe(false);
+    expect(signalProbeConclusive(0, SIGNAL_QUIET_MS)).toBe(false);
+  });
+  it("is conclusive after a quiet gap longer than the limiter window", () => {
+    expect(SIGNAL_QUIET_MS).toBeGreaterThan(RATE_LIMITS.meetingSignalWindowSeconds * 1000);
+    expect(signalProbeConclusive(0, SIGNAL_QUIET_MS + 1)).toBe(true);
   });
 });

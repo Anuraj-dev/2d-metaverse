@@ -61,6 +61,7 @@ import {
   nextSignalSupport,
   nextSpotlight,
   pruneSignals,
+  signalProbeConclusive,
   speakingSummary,
   type SignalSupport,
 } from "../game/meetingSignals";
@@ -83,6 +84,13 @@ import { meetingMediaBadge } from "../media/mediaStatus";
 
 /** Which side panel tab is open (null = closed, grid takes the full width). */
 type SidePanel = "chat" | "people" | null;
+
+/**
+ * When this player last sent a meeting signal, from any overlay. Module-level
+ * on purpose: the server's per-player rate window survives a leave and a quick
+ * re-entry, which mounts a fresh overlay (see signalProbeConclusive).
+ */
+let lastSignalSentAt: number | null = null;
 
 /**
  * Session-remembered side-panel preference. Defaults to Chat open on wide
@@ -286,10 +294,17 @@ export default function MeetingOverlay({
   const [reactOpen, setReactOpen] = useState(false);
   // Does this server relay signals? An older backend drops them silently, so
   // the first send arms a deadline for our own echo (pure nextSignalSupport).
+  // The rate limiter drops silently too: a probe sent soon after another send
+  // (possibly from the previous overlay, before a re-entry) proves nothing.
   const [signalSupport, setSignalSupport] = useState<SignalSupport>("unknown");
+  const probeConclusive = useRef(true);
   useEffect(() => {
     if (signalSupport !== "pending") return;
     const id = window.setTimeout(() => {
+      if (!probeConclusive.current) {
+        setSignalSupport((s) => nextSignalSupport(s, "inconclusive"));
+        return;
+      }
       setSignalSupport((s) => nextSignalSupport(s, "deadline"));
       setToast({ id: Date.now(), text: "Hands and reactions aren't available on this server yet" });
     }, SIGNAL_ECHO_DEADLINE_MS);
@@ -325,6 +340,11 @@ export default function MeetingOverlay({
   const live = pruneSignals(rawSignals, participants.map((p) => p.id));
   const myHand = handPosition(live, selfId);
   const sendSignal = (signal: MeetingSignalPayload) => {
+    const now = Date.now();
+    // Only the send that opens a probe decides it; later sends while pending
+    // are within its deadline and so never quieter than it.
+    if (signalSupport !== "pending") probeConclusive.current = signalProbeConclusive(lastSignalSentAt, now);
+    lastSignalSentAt = now;
     sharedNet().meetingSignal(signal);
     setSignalSupport((s) => nextSignalSupport(s, "sent"));
   };
