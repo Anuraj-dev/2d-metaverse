@@ -54,7 +54,7 @@ describe("FullscreenMap", () => {
     render(<FullscreenMap info={info} dots={dots} onClose={() => {}} />);
     const nav = screen.getByRole("navigation", { name: "People on the map" });
     expect(nav).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Locate You (you)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Locate yourself" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Locate bob" })).toBeTruthy();
   });
 

@@ -280,3 +280,34 @@ describe("full scenarios", () => {
     ]);
   });
 });
+
+describe("zone-change (a room member crossed the interior boundary)", () => {
+  const zone = (playerId: string): MeetingEvent => ({ type: "zone-change", playerId });
+
+  it("idle: an unseated member stepping back out to the door completes the all-seated picture", () => {
+    // Large-room regression: an approved knocker lingering at the door used to
+    // count as standing in the room forever. Once they are outside the
+    // interior they drop out of `occupants` and the seated group can start.
+    const result = meetingTransition(IDLE_MEETING, zone("d"), snap(["a", "b", "c"], ["a", "b", "c"]));
+    expect(result.state).toEqual(countdown);
+    expect(result.effects).toEqual([{ type: "countdown-started" }]);
+  });
+  it("idle: walking in unseated does not arm anything", () => {
+    const result = meetingTransition(IDLE_MEETING, zone("d"), snap(["a", "b", "d"], ["a", "b"]));
+    expect(result).toEqual({ state: IDLE_MEETING, effects: [] });
+  });
+  it("countdown: an unseated member walking inside cancels like an unseated entry", () => {
+    const result = meetingTransition(countdown, zone("d"), snap(["a", "b", "d"], ["a", "b"]));
+    expect(result.state).toEqual(IDLE_MEETING);
+    expect(result.effects).toEqual([{ type: "countdown-canceled", reason: "unseated-entry" }]);
+  });
+  it("countdown: a member walking back out keeps counting", () => {
+    const result = meetingTransition(countdown, zone("d"), snap(["a", "b"], ["a", "b"]));
+    expect(result).toEqual({ state: countdown, effects: [] });
+  });
+  it("active: never changes a running meeting", () => {
+    const state = active("a", "b");
+    expect(meetingTransition(state, zone("d"), snap(["a", "b", "d"], ["a", "b"]))).toEqual({ state, effects: [] });
+    expect(meetingTransition(state, zone("a"), snap(["b"], ["a", "b"]))).toEqual({ state, effects: [] });
+  });
+});

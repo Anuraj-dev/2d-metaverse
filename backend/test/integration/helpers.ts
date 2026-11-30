@@ -216,6 +216,22 @@ export async function walkToSeat(socket: ClientSocket, roomId: string, seatId: n
   socket.emit("move", { x, y, dir: "down" });
 }
 
+/**
+ * Step an admitted `socket` from its door anchor two tiles INTO the room's
+ * interior (towards the room centre) without sitting — the server counts a
+ * player as standing "in the room" for the meeting trigger only once their
+ * anchor is inside the interior. Same settle delay as `walkToSeat`.
+ */
+export async function walkInside(socket: ClientSocket, roomId: string): Promise<void> {
+  const manifest = getGeometryManifest();
+  const room = manifest.rooms.find((r) => r.roomId === roomId);
+  if (!room) throw new Error(`no interior geometry for room ${roomId}`);
+  const door = doorCenter(roomId);
+  const inward = room.y + room.height / 2 > door.y ? 1 : -1;
+  await sleep(250);
+  socket.emit("move", { x: door.x, y: door.y + inward * 2 * manifest.tile.size, dir: inward > 0 ? "down" : "up" });
+}
+
 function boardSeatCenter(tableId: string, seat: number): { x: number; y: number } {
   const manifest = getGeometryManifest();
   const chair = manifest.boardSeats.find((s) => s.tableId === tableId && s.seat === seat);

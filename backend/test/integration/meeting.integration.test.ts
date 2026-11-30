@@ -17,6 +17,7 @@ import {
   startServer,
   teardown,
   walkToDoor,
+  walkInside,
   walkToSeat,
   type TestServer,
 } from "./helpers.js";
@@ -191,8 +192,10 @@ describe("meeting trigger", () => {
     await countdown;
 
     const canceled = once<{ reason: string }>(a.socket, "meeting-countdown-canceled");
-    // Room 4 is open (allow-all): c's knock auto-admits, an unseated entry.
+    // Room 4 is open (allow-all): c's knock auto-admits; walking INSIDE
+    // unseated is what makes them an occupant who cancels the countdown.
     await knockInto(c.socket, "4");
+    await walkInside(c.socket, "4");
     expect((await canceled).reason).toBe("unseated-entry");
 
     const rearmed = once<{ participants: { id: string }[] }>(a.socket, "meeting-countdown");
@@ -202,6 +205,20 @@ describe("meeting trigger", () => {
     expect((await started).participants.map((participant) => participant.id).sort()).toEqual(
       [a.selfId, b.selfId, c.selfId].sort(),
     );
+  });
+
+  it("an admitted visitor still at the door does not block the meeting (large-room regression)", async () => {
+    const a = await adminInRoom("mda", "6");
+    const b = await joinOpenRoom("mdb", "6");
+    const userC = await createPlayer("mdc");
+    const c: Player = await joinAs(userC.token);
+
+    // c is admitted (joins the room channel) but never walks in.
+    await knockInto(c.socket, "6");
+    await sit(a, "6", 0);
+    const started = once<{ participants: { id: string }[] }>(a.socket, "meeting-started");
+    await sit(b, "6", 1);
+    expect((await started).participants.map((p) => p.id).sort()).toEqual([a.selfId, b.selfId].sort());
   });
 
   it("a latecomer who sits mid-meeting joins in place with the full roster", async () => {

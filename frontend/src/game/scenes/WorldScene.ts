@@ -38,6 +38,7 @@ import { initOnAir, stepOnAir, type OnAirEffect, type OnAirInput, type OnAirStat
 import { positionsEmitDue, moveSendDue } from "../throttle";
 import { tintForHour } from "../dayNight";
 import { CANVAS_FONT_FAMILY } from "../uiFont";
+import { DOOR_PLATE_COLORS, doorPlateAnchor, doorPlateView } from "../doorPlate";
 import { terrainFromTiledMap, type TiledMapLike } from "../../ui/minimapTerrain";
 import { ListenerScope } from "../listenerScope";
 import { isReducedMotion } from "../../ui/reducedMotionBridge";
@@ -48,9 +49,9 @@ const ZOOM = 2.2;
 // visible 9% step from the base 2.2 as an absolute value).
 const PORTAL_ZOOM_FACTOR = 2.4;
 const PORTAL_MS = 350;
-// Fade runs slower than the zoom so the captured frame is dimmed, not black:
-// at the 350ms capture point a (PORTAL_MS * 3)-long fade sits at ~33%.
-const PORTAL_FADE_MS = PORTAL_MS * 3;
+/** Portal-out pull-back: start this much closer than normal, ease back out. */
+const PORTAL_OUT_ZOOM_FACTOR = 1.7;
+const PORTAL_OUT_MS = 600;
 // A renderer snapshot is asynchronous; if a driver quirk stalls it, the portal
 // must still hand off (with no backdrop image) rather than hang the sequencer.
 const SNAPSHOT_TIMEOUT_MS = 400;
@@ -130,6 +131,20 @@ export default class WorldScene extends Phaser.Scene {
   >();
 
   private doors: DoorZone[] = [];
+  /** Live floor plates outside each private-room door (number + status). */
+  private doorPlates = new Map<
+    string,
+    {
+      gfx: Phaser.GameObjects.Graphics;
+      num: Phaser.GameObjects.Text;
+      text: Phaser.GameObjects.Text;
+      x: number;
+      y: number;
+      align: "center" | "right";
+    }
+  >();
+  /** Presence snapshot per room: occupants + meeting running (door plates). */
+  private roomPresence = new Map<string, { count: number; meeting: boolean }>();
   private doorSprites = new Map<string, Phaser.GameObjects.Sprite>();
   private openDoors = new Set<string>();
   /** Latest broadcast allow-all/capacity per room (PRD 14 door visibility). */
@@ -287,6 +302,7 @@ export default class WorldScene extends Phaser.Scene {
 
     this.buildFurniture();
     this.buildSigns(map);
+    this.buildDoorPlates();
     this.setupAmbience(map);
     this.setupAreaDim(map);
     this.emitWorldInfo(map);
@@ -507,6 +523,65 @@ export default class WorldScene extends Phaser.Scene {
         this.buildGroundLabel(x, y, label, prop(o, "dir"));
       }
     }
+  }
+
+  /** One floor plate per private room, outside its door: a coloured number
+   *  badge + a short live status ("Knock · 3/8", "Meeting · 5/5"). Painted at
+   *  ground depth like the other signage, so avatars always walk over it and it
+   *  never covers anyone; it sits beside the doorway, never on it. Content is
+   *  the pure `doorPlateView`; this only paints. */
+  private buildDoorPlates() {
+    const seen = new Set<string>();
+    for (const door of this.doors) {
+      if (seen.has(door.roomId)) continue;
+      seen.add(door.roomId);
+      const room = this.roomAreas.find((a) => a.roomId === door.roomId)?.rect;
+      const { x, y, align } = doorPlateAnchor(door.rect, room);
+      const gfx = this.add.graphics().setDepth(SIGN_GROUND_DEPTH);
+      const style = { fontFamily: CANVAS_FONT_FAMILY, resolution: 3 } as const;
+      const num = this.add
+        .text(0, y, "", { ...style, fontSize: "8px", fontStyle: "bold", color: "#fff8df" })
+        .setOrigin(0.5, 0.5)
+        .setDepth(SIGN_GROUND_DEPTH + 0.1);
+      const text = this.add
+        .text(0, y, "", { ...style, fontSize: "7px", fontStyle: "bold", color: "#382718" })
+        .setOrigin(0, 0.5)
+        .setDepth(SIGN_GROUND_DEPTH + 0.1);
+      this.doorPlates.set(door.roomId, { gfx, num, text, x, y, align });
+      this.refreshDoorPlate(door.roomId);
+    }
+  }
+
+  private refreshDoorPlate(roomId: string) {
+    const plate = this.doorPlates.get(roomId);
+    if (!plate) return;
+    const presence = this.roomPresence.get(roomId);
+    const view = doorPlateView({
+      roomId,
+      capacity: this.seats.filter((s) => s.roomId === roomId).length,
+      count: presence?.count ?? 0,
+      meeting: presence?.meeting ?? false,
+      open: this.roomOpenState.get(roomId),
+    });
+    plate.num.setText(view.number);
+    plate.text.setText(view.text);
+    const badge = 11;
+    const pad = 3;
+    const width = badge + pad + Math.ceil(plate.text.width) + pad + 2;
+    const left = Math.round(plate.align === "right" ? plate.x - width : plate.x - width / 2);
+    const top = Math.round(plate.y - 6.5);
+    const g = plate.gfx;
+    g.clear();
+    g.fillStyle(0x4c2e1e, 0.55); // hard pixel shadow
+    g.fillRect(left + 1, top + 1, width, 13);
+    g.fillStyle(0xf3e6b2, 1);
+    g.fillRect(left, top, width, 13);
+    g.lineStyle(1, 0x754525, 1);
+    g.strokeRect(left + 0.5, top + 0.5, width - 1, 12);
+    g.fillStyle(DOOR_PLATE_COLORS[view.tone], 1);
+    g.fillRect(left + 1, top + 1, badge, 11);
+    plate.num.setPosition(left + 1 + badge / 2, plate.y);
+    plate.text.setPosition(left + 1 + badge + pad, plate.y);
   }
 
   /** Directional ground text: dark label + arrow glyph painted flat on the
@@ -847,6 +922,22 @@ export default class WorldScene extends Phaser.Scene {
         }
       }),
     );
+    // Door plates: occupancy + live meeting per room from the server's
+    // presence read model (the same snapshot the arrival panel uses).
+    this.listeners.own(
+      this.net.on(
+        "presence-snapshot",
+        (p: { activeSpaces: { kind: string; id: string; count: number }[] }) => {
+          const next = new Map<string, { count: number; meeting: boolean }>();
+          for (const sp of p.activeSpaces) {
+            if (sp.kind === "room" || sp.kind === "meeting") next.set(sp.id, { count: sp.count, meeting: sp.kind === "meeting" });
+          }
+          const changed = new Set([...this.roomPresence.keys(), ...next.keys()]);
+          this.roomPresence = next;
+          for (const id of changed) this.refreshDoorPlate(id);
+        },
+      ),
+    );
     // Door visibility follows the room's open state for everyone near it.
     this.listeners.own(
       this.net.on(
@@ -854,6 +945,7 @@ export default class WorldScene extends Phaser.Scene {
         (p: { roomId: string; allowAll: boolean; atCapacity: boolean }) => {
           this.roomOpenState.set(p.roomId, { allowAll: p.allowAll, atCapacity: p.atCapacity });
           this.refreshDoor(p.roomId);
+          this.refreshDoorPlate(p.roomId);
         },
       ),
     );
@@ -1632,10 +1724,10 @@ export default class WorldScene extends Phaser.Scene {
     // camera punch-in with an instant cut (state transition preserved).
     const reduced = isReducedMotion();
     cam.stopFollow();
-    if (!reduced) {
-      cam.pan(this.player.x, this.player.y, PORTAL_MS, "Sine.easeInOut");
-      cam.fadeOut(PORTAL_FADE_MS, 0, 0, 0);
-    }
+    // No fade-to-black: the React pixel wipe covers the zoom from the seat
+    // outward, and the captured frame stays bright enough to read as the room
+    // behind the meeting (the overlay applies its own blur + sepia scrim).
+    if (!reduced) cam.pan(this.player.x, this.player.y, PORTAL_MS, "Sine.easeInOut");
     // All Phase A wiring (which gate guards which effect, and in what order)
     // lives in runPortalCinematic; the scene only supplies real Phaser effects.
     runPortalCinematic(
@@ -1689,11 +1781,21 @@ export default class WorldScene extends Phaser.Scene {
     if (this.scene.isSleeping()) this.scene.wake();
     const cam = this.cameras.main;
     cam.resetFX();
-    cam.setZoom(ZOOM);
-    cam.startFollow(this.player, true, 0.12, 0.12);
     // Reduced motion (PRD 25.19): resetFX already cleared any fade, so the world
-    // is visible instantly — skip the fade-in reveal.
-    if (!isReducedMotion()) cam.fadeIn(250, 0, 0, 0);
+    // is visible instantly at normal zoom — no pull-back, no fade-in.
+    if (isReducedMotion()) {
+      cam.setZoom(ZOOM);
+      cam.startFollow(this.player, true, 0.12, 0.12);
+      return;
+    }
+    // Reverse of the portal-in punch: start close on the table and pull back
+    // out into the room while the meeting surface dissolves above (the React
+    // overlay's exit animation) — the world eases back rather than cutting in.
+    cam.setZoom(ZOOM * PORTAL_OUT_ZOOM_FACTOR);
+    cam.centerOn(this.player.x, this.player.y);
+    cam.startFollow(this.player, true, 0.12, 0.12);
+    cam.zoomTo(ZOOM, PORTAL_OUT_MS, "Cubic.easeOut", true);
+    cam.fadeIn(PORTAL_OUT_MS * 0.6, 0, 0, 0);
   }
 
   private emitPositions(time: number) {

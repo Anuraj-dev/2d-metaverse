@@ -41,6 +41,29 @@ export function areaLabels(areas: readonly AreaRect[]): AreaLabel[] {
 }
 
 /**
+ * Area labels for the maps, kept OFF the rooms they name: a building made of
+ * private rooms (a hostel) gets its plaque just outside the building — above
+ * it when there is room, otherwise below — so the room footprints (and their
+ * number badges) stay readable. Open areas (Stage, Arcade) stay centred.
+ * `gap` is the label's half-height plus a margin, in world units.
+ */
+export function placedAreaLabels(areas: readonly AreaRect[], gap: number): AreaLabel[] {
+  return areas.flatMap((a) => {
+    const area = AREA_NAMES.find((n) => n.id === a.id);
+    if (!area) return [];
+    const cx = a.x + a.w / 2;
+    if (!area.rooms || area.rooms.length === 0) return [{ id: a.id, name: area.name, cx, cy: a.y + a.h / 2 }];
+    const cy = a.y - gap >= gap ? a.y - gap : a.y + a.h + gap;
+    return [{ id: a.id, name: area.name, cx, cy }];
+  });
+}
+
+/** Number badges for private rooms on the maps: the room id at the room's centre. */
+export function roomBadges(rooms: readonly { id: string; x: number; y: number; w: number; h: number }[]) {
+  return rooms.map((r) => ({ id: r.id, label: r.id, cx: r.x + r.w / 2, cy: r.y + r.h / 2 }));
+}
+
+/**
  * Id of the dot nearest a world-space point within `radius` (world units), or null
  * if none is in range. Ties resolve to the first-seen dot.
  */

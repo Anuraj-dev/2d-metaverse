@@ -13,7 +13,7 @@
  * symmetric grid. Enter/exit + focus changes animate (~200ms); a camera on/off
  * swaps in place within the same keyed tile, so neighbours never reflow.
  */
-import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   RoomContext,
   VideoTrack,
@@ -98,6 +98,12 @@ export interface MeetingGridProps {
   bursts?: ReadonlyMap<string, ReactionBurst> | undefined;
   /** Speaker view: the player the spotlight sits on (null/undefined = grid). */
   speakerFocusId?: string | null | undefined;
+  /**
+   * Portal entrance: each tile present at reveal flies in from its player's
+   * on-screen spot in the room (a tiny avatar-sized square) to its slot.
+   * Omitted under reduced motion — tiles then simply appear.
+   */
+  intro?: { origins: Readonly<Record<string, { sx: number; sy: number }>>; delayMs: number } | undefined;
 }
 
 /** Per-tile decorations shared by both grid paths. */
@@ -106,6 +112,7 @@ interface StageExtras {
   hands: ReadonlyMap<string, number>;
   bursts: ReadonlyMap<string, ReactionBurst>;
   speakerKey: string | null;
+  intro: MeetingGridProps["intro"];
 }
 
 const NO_HANDS: ReadonlyMap<string, number> = new Map();
@@ -119,6 +126,7 @@ export default function MeetingGrid({
   hands = NO_HANDS,
   bursts = NO_BURSTS,
   speakerFocusId = null,
+  intro,
 }: MeetingGridProps) {
   const speaking = useSpeakingIds();
   const extras: StageExtras = {
@@ -126,6 +134,7 @@ export default function MeetingGrid({
     hands,
     bursts,
     speakerKey: speakerFocusId ? `${speakerFocusId}:camera` : null,
+    intro,
   };
   const room = useSyncExternalStore(
     roomVideo.onRoomChanged,
@@ -235,6 +244,51 @@ function MeetingStage({
 
   const toggleFocus = (key: string) => setManualFocusKey((prev) => (prev === key ? null : key));
 
+  // Portal entrance: fly each FIRST-mounted tile in from its player's spot in
+  // the room. Runs once per tile key, only within the intro window (latecomers
+  // joining later just fade in). WAAPI on the tile element; jsdom lacks it.
+  const flown = useRef(new Set<string>());
+  const introStart = useRef<number | null>(null);
+  const flyIn = (key: string, participantId: string, index: number) => (el: HTMLDivElement | null) => {
+    const intro = extras.intro;
+    if (!el || !intro || flown.current.has(key) || typeof el.animate !== "function") return;
+    flown.current.add(key);
+    const now = performance.now();
+    introStart.current ??= now;
+    if (now - introStart.current > 1500) return;
+    // Hold the tile invisible until layout has settled (cell sizes arrive a
+    // frame later from the ResizeObserver), then measure and fly.
+    const hold = el.animate([{ opacity: 0 }, { opacity: 0 }], { duration: 5000 });
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        hold.cancel();
+        const rect = el.getBoundingClientRect();
+        const origin = intro.origins[participantId];
+        const delay = intro.delayMs + index * 70;
+        if (!origin || rect.width === 0) {
+          el.animate([{ opacity: 0, transform: "scale(0.9)" }, { opacity: 1, transform: "none" }], {
+            duration: 320,
+            delay,
+            easing: "ease-out",
+            fill: "backwards",
+          });
+          return;
+        }
+        const dx = origin.sx - (rect.left + rect.width / 2);
+        const dy = origin.sy - (rect.top + rect.height / 2);
+        const s = Math.max(0.04, 56 / rect.width);
+        el.animate(
+          [
+            { transform: `translate(${dx}px, ${dy}px) scale(${s})`, opacity: 0, borderRadius: "40%" },
+            { opacity: 1, offset: 0.25 },
+            { transform: "none", opacity: 1, borderRadius: "6px" },
+          ],
+          { duration: 640, delay, easing: "cubic-bezier(0.2, 0.9, 0.25, 1.12)", fill: "backwards" },
+        );
+      }),
+    );
+  };
+
   const [gridRef, gridSize] = useElementSize();
   // Grid shape: whichever rows×columns yields the biggest tiles for this
   // container (portrait phones stack; wide screens go side by side).
@@ -250,7 +304,7 @@ function MeetingStage({
         ? avatarScaleFor(focusSize.height)
         : avatarScaleFor(cellSize?.height ?? 0);
 
-  const renderTile = (key: string, variant: "focus" | "filmstrip" | "grid") => {
+  const renderTile = (key: string, variant: "focus" | "filmstrip" | "grid", index = 0) => {
     const t = byKey.get(key);
     if (!t) return null;
     const sizeProps = variant === "grid" && cellSize ? { style: cellSize } : {};
@@ -269,8 +323,8 @@ function MeetingStage({
     return (
       <motion.div
         key={key}
+        ref={flyIn(key, t.participantId, index)}
         layout
-        {...(t.self && t.source === "camera" ? { layoutId: "meet-tile-self" } : {})}
         initial={{ opacity: 0, scale: 0.85 }}
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.85 }}
@@ -333,7 +387,7 @@ function MeetingStage({
         {arrangement.filmstrip.length > 0 && (
           <div className="meet-filmstrip" data-testid="meeting-filmstrip">
             <AnimatePresence>
-              {arrangement.filmstrip.map((key) => renderTile(key, "filmstrip"))}
+              {arrangement.filmstrip.map((key, i) => renderTile(key, "filmstrip", i + 1))}
             </AnimatePresence>
           </div>
         )}
@@ -348,7 +402,7 @@ function MeetingStage({
       data-mode="grid"
       ref={gridRef}
     >
-      <AnimatePresence>{arrangement.grid.map((key) => renderTile(key, "grid"))}</AnimatePresence>
+      <AnimatePresence>{arrangement.grid.map((key, i) => renderTile(key, "grid", i))}</AnimatePresence>
     </div>
   );
 }

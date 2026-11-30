@@ -200,6 +200,7 @@ export class MockNet implements Net {
       { id: "npc2", name: NAMES[1], x: 440, y: 500, dir: "down" },
       { id: "npc3", name: NAMES[2], x: 300, y: 540, dir: "down" },
     ];
+    setTimeout(() => this.emitPresence(null), 300);
     setTimeout(() => {
       this.bus.emit(SERVER_EVENTS.init, {
         selfId: this.selfId,
@@ -279,6 +280,7 @@ export class MockNet implements Net {
     // Dev sandbox: you are always the first in, so you walk in as admin. Same
     // order as the server: admitted first, then the room-scoped admin seed.
     this.bus.emit(SERVER_EVENTS.knockResult, { roomId, result: "approved" });
+    this.emitPresence({ id: roomId, count: 1, meeting: false });
     window.setTimeout(() => {
       this.bus.emit(SERVER_EVENTS.adminChanged, {
         roomId,
@@ -338,6 +340,13 @@ export class MockNet implements Net {
     this.bus.emit(SERVER_EVENTS.meetingSignal, { roomId, id: this.selfId, name: this.name, signal });
   }
 
+  /** Mock presence read model: a busy room 2 and whatever you're in. */
+  private emitPresence(room: { id: string; count: number; meeting: boolean } | null) {
+    const spaces = [{ kind: "room" as const, id: "2", label: "Mandakini Hostel · Room 2", count: 3 }];
+    if (room) spaces.push({ kind: (room.meeting ? "meeting" : "room") as "room", id: room.id, label: room.id, count: room.count });
+    this.bus.emit(SERVER_EVENTS.presenceSnapshot, { spaceId: "1", people: [], activeSpaces: spaces, nextScheduled: null });
+  }
+
   /* --- Meetings: a local sandbox so the meeting surface is reachable in dev.
    * Sitting in a room seat plays the server's sequence with two demo
    * participants: countdown → started → a latecomer joins → chat line. */
@@ -353,7 +362,10 @@ export class MockNet implements Net {
     const durationMs = 2000;
     this.bus.emit(SERVER_EVENTS.meetingCountdown, { roomId, durationMs, participants: [me, a, b] });
     const at = (ms: number, fn: () => void) => this.meetingTimers.push(window.setTimeout(fn, ms));
-    at(durationMs, () => this.bus.emit(SERVER_EVENTS.meetingStarted, { roomId, participants: [me, a, b] }));
+    at(durationMs, () => {
+      this.bus.emit(SERVER_EVENTS.meetingStarted, { roomId, participants: [me, a, b] });
+      this.emitPresence({ id: roomId, count: 3, meeting: true });
+    });
     at(durationMs + 3500, () =>
       this.bus.emit(SERVER_EVENTS.meetingChat, { roomId, id: a.id, name: a.name, text: "hey all, can everyone hear me?" }),
     );
@@ -375,6 +387,7 @@ export class MockNet implements Net {
     this.meetingRoomId = null;
     this.bus.emit(SERVER_EVENTS.meetingCountdownCanceled, { roomId, reason: "stand" });
     this.bus.emit(SERVER_EVENTS.meetingParticipantLeft, { roomId, playerId: this.selfId });
+    this.emitPresence({ id: roomId, count: 1, meeting: false });
   }
 
   /* --- Board tables: a local practice sandbox (you vs a random bot). --- */

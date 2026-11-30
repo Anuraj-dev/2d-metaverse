@@ -146,6 +146,9 @@ into the modules).
 | `game/audioZones.ts` | room rects → audio zones; (my zone, their zone, distance) → volume |
 | `game/interactables.ts` | Tiled objects → interactable defs + hit test |
 | `game/meetingUi.ts` | server meeting-lifecycle events → client meeting state + portal-in/out actions |
+| `game/meetingReadiness.ts` | who a seated room is waiting for (explains the server's all-seated rule) |
+| `game/portalWipe.ts` | pixel-dissolve wipe timing for the room → meeting portal |
+| `game/doorPlate.ts` | live door plate content (number, occupancy, knock/open/full/meeting) + placement |
 | `game/meetingSignals.ts` | raised-hand queue, reaction bursts, speaker-view spotlight, "X is speaking" line |
 | `game/meetingRoster.ts` | meeting roster diffs (join/leave copy), People-panel order, per-player tile tint, avatar scale |
 | `game/portalHandoff.ts` | Phase A/B portal handoff (reveal exactly once, either completion order) |
@@ -558,6 +561,37 @@ by side. A side panel holds **Chat** (grouped runs, your lines on the right,
 join/leave system lines) and **People** (you, admin, everyone; the admin also
 gets the door switch + approve/deny there). Join/leave diffs come from the pure
 `rosterChanges`/`rosterChangeText`; a solo hint explains how others join.
+
+**Room → meeting portal choreography** (`ui/PixelWipe.tsx` + pure
+`game/portalWipe.ts`): Phaser punches the camera into the table (no fade to
+black any more); the overlay covers the screen with a pixel-paper dissolve
+spreading from your seat (`planWipe`: per-cell delay by distance + a
+deterministic jitter, ≤1200 CSS-animated cells); the captured frame is shown
+SHARP the instant Phase A delivers it (the scene sleeps right after — this is
+what kept the canvas from blanking), then a "Joining meeting" card (room,
+faces, count) holds `INTRO_HOLD_MS` before Phase B is signalled; on reveal the
+pixels clear from the centre, the backdrop eases into its blur/sepia, the top
+bar and side panel spring in, and each tile flies in from that player's
+on-screen spot (`MeetingGrid` `intro.origins`, WAAPI FLIP from App's
+portal-start position map). Leaving dissolves the overlay (AnimatePresence
+exit) while `WorldScene.portalOut` pulls the camera back out from the table.
+Reduced motion: instant cover/uncover, no fly-in, no pull-back. The meeting
+chunk is preloaded on sit/countdown so the wipe starts on the first frame.
+
+**"Why hasn't it started?"** (`ui/MeetingReadiness.tsx` + pure
+`game/meetingReadiness.ts`): while you're seated with no meeting running, the
+top stack names who the room is waiting for ("2 of 3 seated · waiting for
+Diego to sit") from broadcast positions (zone) + `seat-update`s. It explains
+the server rule; it never decides it.
+
+**Door plates + map numbers** (pure `game/doorPlate.ts`): every private-room
+door gets a live floor plate (number badge + "Empty · 12 seats" / "Knock ·
+3/8" / "Open" / "Full" / "Meeting · 5/5") from seat capacity, the server
+`presence-snapshot` and `room-open-state`. Painted at ground-sign depth BESIDE
+north-wall doors (the door sprite rises above the opening) and under
+south-wall ones — never on a doorway, never over an avatar. The campus map
+numbers each room (`roomBadges`) and hostel plaques sit outside their rooms
+(`placedAreaLabels`, also used by the minimap).
 
 **Hands, reactions, who's talking** (pure `game/meetingSignals.ts`): `meeting-signal`
 (`{kind:"reaction", reaction}` from the fixed `MEETING_REACTIONS` id set, or

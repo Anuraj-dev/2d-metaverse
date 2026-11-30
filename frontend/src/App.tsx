@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, lazy, Suspense } from "react";
-import { MotionConfig } from "motion/react";
+import { AnimatePresence, MotionConfig } from "motion/react";
 import { TriangleAlert } from "lucide-react";
 import Minimap from "./ui/Minimap";
 import ControlBar from "./ui/ControlBar";
@@ -14,6 +14,7 @@ import ChatToast from "./ui/ChatToast";
 import RoomToast from "./ui/RoomToast";
 import Landing from "./ui/Landing";
 import MeetingCountdown from "./ui/MeetingCountdown";
+import MeetingReadiness from "./ui/MeetingReadiness";
 import { ARCADE_GAMES, SERVER_EVENTS, type ArcadeGame, type BoardUpdatePayload } from "@metaverse/shared";
 import { USE_MOCK } from "./net/auth";
 import { MISCONFIGURED } from "./net/config";
@@ -50,7 +51,8 @@ import "./App.css";
 const GameCanvas = lazy(() => import("./game/GameCanvas"));
 // The meeting surface (motion + LiveKit React components) loads only when a
 // portal actually fires, keeping the entry chunk inside the bundle budget.
-const MeetingOverlay = lazy(() => import("./ui/MeetingOverlay"));
+const loadMeetingOverlay = () => import("./ui/MeetingOverlay");
+const MeetingOverlay = lazy(loadMeetingOverlay);
 
 /** LiveKit transports used by the media sequencer (only the methods App calls). */
 interface MediaTransports {
@@ -113,6 +115,8 @@ interface PortalState {
   backdrop: string | null;
   revealed: boolean;
   seat: { sx: number; sy: number } | null;
+  /** Every visible player's screen position at portal start (tile fly-in). */
+  origins: Record<string, { sx: number; sy: number }>;
 }
 
 const SPACE_ID = "1";
@@ -422,6 +426,7 @@ export default function App() {
     let meetingState: MeetingUiState = MEETING_NONE;
     let handoff: HandoffState = HANDOFF_IDLE;
     let lastSelfScreen: { sx: number; sy: number } | null = null;
+    let lastScreens: Record<string, { sx: number; sy: number }> = {};
     // Settles the in-flight Phase A wait (see armPortalEnter below). Non-null
     // exactly while Phaser's cinematic is pending its media-queue op; called on
     // Phase A completion, on cancellation (portal-out) and on unmount, so the
@@ -433,11 +438,14 @@ export default function App() {
     let phaseACanceled = false;
     const offMeetingPositions = bus.on(
       "positions",
-      (p: { players: { self: boolean; sx?: number; sy?: number }[] }) => {
-        const selfPlayer = p.players.find((player) => player.self);
-        if (selfPlayer && typeof selfPlayer.sx === "number" && typeof selfPlayer.sy === "number") {
-          lastSelfScreen = { sx: selfPlayer.sx, sy: selfPlayer.sy };
+      (p: { players: { id?: string; self: boolean; sx?: number; sy?: number }[] }) => {
+        const screens: Record<string, { sx: number; sy: number }> = {};
+        for (const player of p.players) {
+          if (typeof player.sx !== "number" || typeof player.sy !== "number") continue;
+          if (player.self) lastSelfScreen = { sx: player.sx, sy: player.sy };
+          if (player.id) screens[player.id] = { sx: player.sx, sy: player.sy };
         }
+        lastScreens = screens;
       },
     );
     const reveal = () => {
@@ -453,7 +461,7 @@ export default function App() {
     // at once and never emits portal-enter — no cinematic into a world we left.
     const armPortalEnter = () => {
       phaseACanceled = false;
-      setPortal({ backdrop: null, revealed: false, seat: lastSelfScreen });
+      setPortal({ backdrop: null, revealed: false, seat: lastSelfScreen, origins: lastScreens });
       transition(
         () =>
           new Promise<void>((resolve) => {
@@ -536,6 +544,13 @@ export default function App() {
     };
   }, [entered]);
 
+  // Warm the meeting chunk while seated / counting down, so the portal's
+  // pixel wipe starts on the first frame instead of after a network fetch.
+  useEffect(() => {
+    if (meeting.status === "countdown") void loadMeetingOverlay();
+  }, [meeting.status]);
+  useEffect(() => bus.on("sat", () => void loadMeetingOverlay()), []);
+
   // Dev mock sandbox only: there is no LiveKit, so fake a conversation in the
   // meeting (a remote participant "talks" for a few seconds at a time) so the
   // speaking indicators and speaker view are visible with `npm run dev`.
@@ -616,7 +631,7 @@ export default function App() {
         </Suspense>
         {/* Top-centre HUD stack: room/admin card, room-entry toast and meeting
             countdown flow in one column so they can never overlap. */}
-        <div className="hud-top-stack">
+        <div className={`hud-top-stack${portal ? " is-hidden" : ""}`}>
           <Suspense fallback={null}>
             <RoomAdminPanel />
           </Suspense>
@@ -624,6 +639,7 @@ export default function App() {
           {meeting.status === "countdown" && (
             <MeetingCountdown durationMs={meeting.durationMs} participants={meeting.participants} selfId={selfId} />
           )}
+          <MeetingReadiness enabled={meeting.status === "none" && !portal} />
         </div>
         <InteractableModal />
         <Suspense fallback={null}>
@@ -662,19 +678,24 @@ export default function App() {
             </Suspense>
           );
         })()}
-        {portal && meeting.status === "in-meeting" && (
-          <Suspense fallback={null}>
-            <MeetingOverlay
-              backdrop={portal.backdrop}
-              revealed={portal.revealed}
-              roomId={meeting.roomId}
-              participants={meeting.participants}
-              selfId={selfId}
-              seat={portal.seat}
-              onBurstCovered={() => burstCovered.current()}
-            />
-          </Suspense>
-        )}
+        {/* AnimatePresence lets the meeting surface dissolve out over the
+            waking world (the overlay root owns the exit animation). */}
+        <AnimatePresence>
+          {portal && meeting.status === "in-meeting" && (
+            <Suspense key="meeting" fallback={null}>
+              <MeetingOverlay
+                backdrop={portal.backdrop}
+                revealed={portal.revealed}
+                roomId={meeting.roomId}
+                participants={meeting.participants}
+                selfId={selfId}
+                seat={portal.seat}
+                origins={portal.origins}
+                onBurstCovered={() => burstCovered.current()}
+              />
+            </Suspense>
+          )}
+        </AnimatePresence>
         {!arcade && (
           <div
             className={`presence presence-${connStatus}${isLive(connStatus) ? "" : " pending"}`}

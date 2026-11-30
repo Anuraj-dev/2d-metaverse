@@ -31,7 +31,7 @@ import { blocks } from "./block-cache.js";
 import { config } from "./config.js";
 import { getGeometryManifest } from "./geometry.js";
 import { createWalkability, validateMove, type Walkability } from "./movement.js";
-import { PROXIMITY_TOLERANCE_TILES, nearRoomDoor, nearSeat } from "./proximity.js";
+import { PROXIMITY_TOLERANCE_TILES, insideRoom, nearRoomDoor, nearSeat } from "./proximity.js";
 import { childLogger } from "./logger.js";
 import { getRoom, getSeatIds, getSpace, getSuspension, seatExists, spaceExists } from "./repository.js";
 import { isSuspended } from "./suspension.js";
@@ -164,6 +164,7 @@ async function leaveCurrentRoom(
   if (!currentRoomId || !playerId) return;
   await socket.leave(roomChannel(currentRoomId));
   delete socket.data.currentRoomId;
+  delete socket.data.inRoomInterior;
   await redis.del(`room-access:${playerId}:${currentRoomId}`);
   // A client must not remain connected to a room after its socket membership ends.
   await removeMediaParticipant(`room:${currentRoomId}`, playerId);
@@ -195,9 +196,17 @@ export function createGameServer(httpServer: HttpServer) {
     getSnapshot: async (roomId): Promise<RoomMeetingSnapshot> => {
       const socketIds = io.sockets.adapter.rooms.get(roomChannel(roomId)) ?? new Set<string>();
       const occupants: string[] = [];
+      const interiors = getGeometryManifest().rooms;
       for (const socketId of socketIds) {
-        const memberId = io.sockets.sockets.get(socketId)?.data.playerId;
-        if (memberId) occupants.push(memberId);
+        const data = io.sockets.sockets.get(socketId)?.data;
+        const memberId = data?.playerId;
+        if (!memberId) continue;
+        // Only members standing INSIDE the room count: an approved knocker still
+        // at the door (or a backgrounded tab that never walked in) must not
+        // block the meeting for everyone seated. No anchor / no interior
+        // geometry falls back to counting the member (the old behaviour).
+        const inside = data.moveAnchor ? insideRoom(data.moveAnchor, interiors, roomId) : null;
+        if (inside !== false) occupants.push(memberId);
       }
       return { occupants, seated: await seatedIn(roomId) };
     },
@@ -276,6 +285,7 @@ export function createGameServer(httpServer: HttpServer) {
         await leaveCurrentRoom(socket, meetings, roomAdmins);
       }
       socket.data.currentRoomId = roomId;
+      delete socket.data.inRoomInterior;
       await socket.join(roomChannel(roomId));
       await redis.set(`room-access:${playerId}:${roomId}`, "1", { EX: 8 * 60 * 60 });
       // World and private-room media are mutually exclusive: evict any world seat.
@@ -536,6 +546,16 @@ export function createGameServer(httpServer: HttpServer) {
       }
 
       socket.data.moveAnchor = { x: parsed.data.x, y: parsed.data.y, dir: parsed.data.dir, at: now };
+      // Meeting occupancy follows the room INTERIOR: when a room member crosses
+      // its boundary (door → inside, or back out), let the trigger re-check.
+      const roomNow = socket.data.currentRoomId;
+      if (roomNow) {
+        const inside = insideRoom(socket.data.moveAnchor, manifest.rooms, roomNow);
+        if (inside !== null && inside !== (socket.data.inRoomInterior ?? false)) {
+          socket.data.inRoomInterior = inside;
+          meetings.dispatch(roomNow, { type: "zone-change", playerId });
+        }
+      }
       const state = { id: playerId, name: username, ...parsed.data, connectionId: socket.id };
       await redis.hSet(`presence:${spaceId}`, playerId, JSON.stringify(state));
       socket.to(spaceChannel(spaceId)).emit("player-moved", { id: playerId, ...parsed.data });
