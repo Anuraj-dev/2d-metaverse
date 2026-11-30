@@ -281,6 +281,45 @@ describe("MeetingOverlay", () => {
       expect(net.meetingSignal).toHaveBeenLastCalledWith({ kind: "hand", raised: false });
     });
 
+    it("says so when the server never echoes a signal (older backend), and recovers on an echo", () => {
+      vi.useFakeTimers();
+      try {
+        renderOverlay(true);
+        const hand = () => screen.getByTestId("meeting-hand-toggle");
+        expect(hand().getAttribute("data-signals")).toBe("unknown");
+        fireEvent.keyDown(window, { key: "h" });
+        expect(hand().getAttribute("data-signals")).toBe("pending");
+        act(() => vi.advanceTimersByTime(4999));
+        expect(screen.queryByText("Hands and reactions aren't available on this server yet")).toBeNull();
+        act(() => vi.advanceTimersByTime(1));
+        expect(hand().getAttribute("data-signals")).toBe("unsupported");
+        expect(screen.getByText("Hands and reactions aren't available on this server yet")).toBeTruthy();
+        expect(hand().getAttribute("title")).toBe("Raising a hand isn't available on this server yet");
+        // Sending again retries; the echo marks the server as relaying for good.
+        fireEvent.click(hand());
+        expect(net.meetingSignal).toHaveBeenLastCalledWith({ kind: "hand", raised: true });
+        deliverSignal({ roomId: "1", id: "me", name: "raja", signal: { kind: "hand", raised: true } });
+        expect(hand().getAttribute("data-signals")).toBe("supported");
+        expect(hand().getAttribute("aria-pressed")).toBe("true");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("an echo before the deadline means no warning", () => {
+      vi.useFakeTimers();
+      try {
+        renderOverlay(true);
+        fireEvent.click(screen.getByTestId("meeting-hand-toggle"));
+        deliverSignal({ roomId: "1", id: "me", name: "raja", signal: { kind: "hand", raised: true } });
+        act(() => vi.advanceTimersByTime(10_000));
+        expect(screen.getByTestId("meeting-hand-toggle").getAttribute("data-signals")).toBe("supported");
+        expect(screen.queryByText("Hands and reactions aren't available on this server yet")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("ignores shortcuts while typing in the chat", () => {
       renderOverlay(true);
       const input = screen.getByTestId("meeting-chat-input");

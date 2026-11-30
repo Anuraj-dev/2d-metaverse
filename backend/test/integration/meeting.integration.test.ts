@@ -477,3 +477,58 @@ describe("meeting chat anti-spam (PRD 25.11)", () => {
     expect(payload.retryAfterMs).toBeGreaterThan(0);
   });
 });
+
+describe("meeting signals: hands and reactions fan out to participants", () => {
+  interface SignalMsg {
+    roomId: string;
+    id: string;
+    name: string;
+    signal: { kind: "hand"; raised: boolean } | { kind: "reaction"; reaction: string };
+  }
+
+  it("a raised hand and a reaction reach every participant (sender included), not a spectator", async () => {
+    const userA = await createPlayer("msa");
+    const a: Player = await joinAs(userA.token);
+    await knockInto(a.socket, "1");
+    const opened = onceMatching<{ roomId: string; allowAll: boolean }>(
+      a.socket,
+      "room-open-state",
+      (payload) => payload.roomId === "1" && payload.allowAll,
+    );
+    a.socket.emit("toggle-allow-all", { roomId: "1", allowAll: true });
+    await opened;
+    const userB = await createPlayer("msb");
+    const b: Player = await joinAs(userB.token);
+    await knockInto(b.socket, "1");
+
+    await sit(a, "1", 0);
+    const started = once(a.socket, "meeting-started");
+    await sit(b, "1", 1);
+    await started;
+    // An unseated latecomer is in the room but not a participant.
+    const c = await joinOpenRoom("msc", "1");
+
+    const handSeenByA = once<SignalMsg>(a.socket, "meeting-signal");
+    const handSeenByB = once<SignalMsg>(b.socket, "meeting-signal");
+    const spectatorHand = expectSilence(c.socket, "meeting-signal", 500);
+    a.socket.emit("meeting-signal", { kind: "hand", raised: true });
+    const expected = { roomId: "1", id: a.selfId, name: userA.username, signal: { kind: "hand", raised: true } };
+    expect(await handSeenByA).toEqual(expected);
+    expect(await handSeenByB).toEqual(expected);
+    await spectatorHand;
+
+    const reactSeenByA = once<SignalMsg>(a.socket, "meeting-signal");
+    b.socket.emit("meeting-signal", { kind: "reaction", reaction: "party" });
+    expect(await reactSeenByA).toEqual({
+      roomId: "1",
+      id: b.selfId,
+      name: userB.username,
+      signal: { kind: "reaction", reaction: "party" },
+    });
+
+    // A malformed signal is dropped silently.
+    const dropped = expectSilence(a.socket, "meeting-signal", 500);
+    b.socket.emit("meeting-signal", { kind: "reaction", reaction: "skull" });
+    await dropped;
+  });
+});

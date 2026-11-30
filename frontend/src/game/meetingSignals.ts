@@ -111,3 +111,26 @@ export function speakingSummary(names: readonly string[]): string | null {
   if (names.length === 2) return `${names[0] ?? ""} and ${names[1] ?? ""} are speaking`;
   return `${names[0] ?? ""}, ${names[1] ?? ""} and ${names.length - 2} more are speaking`;
 }
+
+/**
+ * Whether the server relays meeting signals at all. An older backend has no
+ * `meeting-signal` handler and drops the emit silently. The hand button flips
+ * only on the server's echo, so without this the controls look dead.
+ *
+ *  - unknown:     nothing sent yet;
+ *  - pending:     sent, waiting for our own echo (the caller arms a deadline);
+ *  - supported:   an echo of ours arrived, so the server relays (sticky);
+ *  - unsupported: the deadline passed with no echo. Sending again retries.
+ */
+export type SignalSupport = "unknown" | "pending" | "supported" | "unsupported";
+
+/** How long to wait for our own echo before calling the server unsupported. */
+export const SIGNAL_ECHO_DEADLINE_MS = 5000;
+
+export type SignalSupportEvent = "sent" | "echo" | "deadline";
+
+export function nextSignalSupport(state: SignalSupport, event: SignalSupportEvent): SignalSupport {
+  if (state === "supported" || event === "echo") return "supported";
+  if (event === "sent") return "pending";
+  return state === "pending" ? "unsupported" : state;
+}
