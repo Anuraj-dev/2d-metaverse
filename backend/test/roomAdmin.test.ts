@@ -19,7 +19,8 @@ import {
  *   - admin succession (mid-list leave and last-leaver reset)
  */
 
-const cap = (capacity: number): RoomAdminConfig => ({ capacity });
+const RECLAIM_MS = 1_000;
+const cap = (capacity: number, now = 0): RoomAdminConfig => ({ capacity, now, reclaimMs: RECLAIM_MS });
 const state = (s: Partial<RoomAdminState>): RoomAdminState => ({ ...EMPTY_ROOM, ...s });
 
 const knock = (playerId: string): RoomAdminEvent => ({ type: "knock", playerId });
@@ -225,16 +226,18 @@ describe("leave & admin succession", () => {
 describe("session replaced (fresh login / reload) & reclaim", () => {
   const replaced = (playerId: string): RoomAdminEvent => ({ type: "session-replaced", playerId });
   const expired = (playerId: string): RoomAdminEvent => ({ type: "reclaim-expired", playerId });
+  /** A live reclaim (registered at t=0) behind `seniors`. */
+  const claim = (playerId: string, seniors: string[] = []) => ({ playerId, seniors, expiresAt: RECLAIM_MS });
 
   it("hands adminship off at once and keeps a reclaim for the replaced admin", () => {
     const room = state({ admin: "a", occupants: ["a", "b"] });
     const r = roomAdminTransition(room, replaced("a"), cap(5));
     expect(r.state).toEqual(
-      state({ admin: "b", occupants: ["b"], returning: [{ playerId: "a", wasAdmin: true }] }),
+      state({ admin: "b", occupants: ["b"], returning: [claim("a")] }),
     );
     expect(r.effects).toEqual([
       { type: "admin-changed", admin: "b", reason: "succession" },
-      { type: "reclaim-registered", playerId: "a" },
+      { type: "reclaim-registered", playerId: "a", expiresAt: RECLAIM_MS },
     ]);
   });
 
@@ -242,9 +245,9 @@ describe("session replaced (fresh login / reload) & reclaim", () => {
     const room = state({ admin: "a", occupants: ["a", "b"] });
     const r = roomAdminTransition(room, replaced("b"), cap(5));
     expect(r.state).toEqual(
-      state({ admin: "a", occupants: ["a"], returning: [{ playerId: "b", wasAdmin: false }] }),
+      state({ admin: "a", occupants: ["a"], returning: [claim("b", ["a"])] }),
     );
-    expect(r.effects).toEqual([{ type: "reclaim-registered", playerId: "b" }]);
+    expect(r.effects).toEqual([{ type: "reclaim-registered", playerId: "b", expiresAt: RECLAIM_MS }]);
   });
 
   it("resets a room the replaced member was alone in, denying knocks and keeping no reclaim", () => {
@@ -253,7 +256,7 @@ describe("session replaced (fresh login / reload) & reclaim", () => {
     expect(r.state).toEqual(EMPTY_ROOM);
     expect(r.effects).toContainEqual({ type: "knock-resolved", playerId: "b", result: "denied" });
     expect(r.effects).toContainEqual({ type: "admin-changed", admin: null, reason: "succession" });
-    expect(r.effects).not.toContainEqual({ type: "reclaim-registered", playerId: "a" });
+    expect(r.effects.some((e) => e.type === "reclaim-registered")).toBe(false);
   });
 
   it("treats a replaced knocker as a withdrawn knock", () => {
@@ -264,7 +267,7 @@ describe("session replaced (fresh login / reload) & reclaim", () => {
   });
 
   it("re-admits a returning admin without a knock request and restores adminship", () => {
-    const room = state({ admin: "b", occupants: ["b"], returning: [{ playerId: "a", wasAdmin: true }] });
+    const room = state({ admin: "b", occupants: ["b"], returning: [claim("a")] });
     const r = roomAdminTransition(room, knock("a"), cap(5));
     expect(r.state).toEqual(state({ admin: "a", occupants: ["a", "b"] }));
     expect(r.effects).toEqual([
@@ -276,7 +279,7 @@ describe("session replaced (fresh login / reload) & reclaim", () => {
   });
 
   it("re-admits a returning non-admin at the back of the room", () => {
-    const room = state({ admin: "a", occupants: ["a"], returning: [{ playerId: "b", wasAdmin: false }] });
+    const room = state({ admin: "a", occupants: ["a"], returning: [claim("b", ["a"])] });
     const r = roomAdminTransition(room, knock("b"), cap(5));
     expect(r.state).toEqual(state({ admin: "a", occupants: ["a", "b"] }));
     expect(r.effects).toEqual([
@@ -286,14 +289,14 @@ describe("session replaced (fresh login / reload) & reclaim", () => {
   });
 
   it("still enforces capacity on a reclaim, and the reclaim survives", () => {
-    const room = state({ admin: "b", occupants: ["b", "c"], returning: [{ playerId: "a", wasAdmin: true }] });
+    const room = state({ admin: "b", occupants: ["b", "c"], returning: [claim("a")] });
     const r = roomAdminTransition(room, knock("a"), cap(2));
     expect(r.state).toBe(room);
     expect(r.effects).toEqual([{ type: "capacity-alert", playerId: "a" }]);
   });
 
   it("drops a reclaim on expiry, so the next approach is an ordinary knock", () => {
-    const room = state({ admin: "b", occupants: ["b"], returning: [{ playerId: "a", wasAdmin: true }] });
+    const room = state({ admin: "b", occupants: ["b"], returning: [claim("a")] });
     const r = roomAdminTransition(room, expired("a"), cap(5));
     expect(r.state).toEqual(state({ admin: "b", occupants: ["b"] }));
     expect(r.effects).toEqual([{ type: "reclaim-cleared", playerId: "a" }]);
@@ -309,7 +312,7 @@ describe("session replaced (fresh login / reload) & reclaim", () => {
   });
 
   it("clears every reclaim when the room empties", () => {
-    const room = state({ admin: "b", occupants: ["b"], returning: [{ playerId: "a", wasAdmin: true }] });
+    const room = state({ admin: "b", occupants: ["b"], returning: [claim("a")] });
     const r = roomAdminTransition(room, leave("b"), cap(5));
     expect(r.state).toEqual(EMPTY_ROOM);
     expect(r.effects).toContainEqual({ type: "reclaim-cleared", playerId: "a" });
@@ -323,6 +326,70 @@ describe("session replaced (fresh login / reload) & reclaim", () => {
       expect(s.admin).toBe(s.occupants[0] ?? null);
     }
     expect(s).toEqual(state({ admin: "a", occupants: ["a"] }));
+  });
+
+  // Review finding: A reloads (B inherits), B reloads (C inherits), then both
+  // return — whichever order they come back in, the original admin A must end
+  // up admin, never the temporary successor B.
+  it.each([
+    ["A returns first", ["a", "b"]],
+    ["B returns first", ["b", "a"]],
+  ])("restores the original admin over a temporary successor after overlapping reloads (%s)", (_label, order) => {
+    let s = state({ admin: "a", occupants: ["a", "b", "c"] });
+    s = roomAdminTransition(s, replaced("a"), cap(5)).state;
+    expect(s.admin).toBe("b");
+    s = roomAdminTransition(s, replaced("b"), cap(5)).state;
+    expect(s.admin).toBe("c");
+    for (const p of order) {
+      s = roomAdminTransition(s, knock(p), cap(5)).state;
+      expect(s.admin).toBe(s.occupants[0] ?? null);
+    }
+    expect(s).toEqual(state({ admin: "a", occupants: ["a", "b", "c"] }));
+  });
+
+  it("hands adminship back from a temporary successor when the original admin returns", () => {
+    const room = state({ admin: "b", occupants: ["b", "c"], returning: [claim("a")] });
+    const r = roomAdminTransition(room, knock("a"), cap(5));
+    expect(r.state.admin).toBe("a");
+    expect(r.effects).toContainEqual({ type: "admin-changed", admin: "a", reason: "succession" });
+  });
+
+  it("does not take adminship for a returning member a senior already outranks", () => {
+    const room = state({ admin: "a", occupants: ["a", "c"], returning: [claim("b", ["a"])] });
+    const r = roomAdminTransition(room, knock("b"), cap(5));
+    expect(r.state).toEqual(state({ admin: "a", occupants: ["a", "b", "c"] }));
+    expect(r.effects).toEqual([
+      { type: "reclaim-cleared", playerId: "b" },
+      { type: "admit", playerId: "b", asAdmin: false },
+    ]);
+  });
+
+  it("ranks a member admitted fresh during a reload below the returning member", () => {
+    let s = state({ admin: "a", occupants: ["a", "b"], allowAll: true });
+    s = roomAdminTransition(s, replaced("a"), cap(5)).state;
+    s = roomAdminTransition(s, knock("d"), cap(5)).state; // walks in through the open door
+    s = roomAdminTransition(s, knock("a"), cap(5)).state;
+    expect(s.occupants).toEqual(["a", "b", "d"]);
+    expect(s.admin).toBe("a");
+  });
+
+  // Review finding: a reclaim must not outlive its window even when the expiry
+  // event never lands (e.g. its dispatch failed on a database error).
+  it("refuses a lapsed reclaim at the door even before its expiry is processed", () => {
+    const room = state({ admin: "b", occupants: ["b"], returning: [claim("a")] });
+    const r = roomAdminTransition(room, knock("a"), cap(5, RECLAIM_MS));
+    expect(r.state).toEqual(state({ admin: "b", occupants: ["b"], knocks: ["a"] }));
+    expect(r.effects).toEqual([
+      { type: "reclaim-cleared", playerId: "a" },
+      { type: "knocks-changed", knocks: ["a"] },
+      { type: "knock-registered", playerId: "a" },
+    ]);
+  });
+
+  it("stamps the reclaim with the caller's clock", () => {
+    const room = state({ admin: "a", occupants: ["a", "b"] });
+    const r = roomAdminTransition(room, replaced("a"), cap(5, 5_000));
+    expect(r.state.returning).toEqual([{ playerId: "a", seniors: [], expiresAt: 5_000 + RECLAIM_MS }]);
   });
 });
 

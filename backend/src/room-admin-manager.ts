@@ -10,6 +10,13 @@
  * room through a promise queue — each event awaits a fresh room context
  * (capacity + space) so two racing knocks cannot interleave their transitions.
  *
+ * Knocks are bound to the session (socket id) that sent them: a page reload can
+ * replace that session while its knock is still queued, and admission must
+ * never land on the replacement (which respawned in the world). Each knock is
+ * re-checked when its turn in the queue comes — and pending knockers again
+ * before an approve / allow-all admits them — so a stale knock is dropped
+ * without touching state (a reclaim is consumed only by a real admission).
+ *
  * The Redis mirror is write-through only: on a process restart every socket is
  * gone, so restoring occupants would strand ghosts. The mirror is therefore
  * cleared at boot via `resetEphemeralGameState` (the `room-admin:*` prefix) and
@@ -41,15 +48,21 @@ export interface RoomAdminManagerDeps {
   knockTimeoutMs: number;
   /** How long a reloaded member may walk back in without knocking. */
   reclaimMs: number;
+  /** Clock (epoch ms) fed to the pure machine; injectable for tests. */
+  now?: () => number;
+  /** Whether `sessionId` is still the player's live session (not replaced). */
+  isCurrentSession: (playerId: string, sessionId: string) => boolean;
   /** Per-room capacity + owning space, or null for an unknown room. */
   getRoomContext: (roomId: string) => Promise<{ capacity: number; spaceId: string } | null>;
   resolveName: (playerId: string) => string;
   /**
    * Perform the admission side effects for a player: join the room channel,
    * write the room-access grant, evict world media, and feed the meeting
-   * trigger. Resolves once the grant is durably in place.
+   * trigger. Resolves true once the grant is durably in place. `sessionId` is
+   * the knocking session; admission targets that session only, and resolves
+   * false (nothing granted) when it is no longer the player's live session.
    */
-  admit: (roomId: string, playerId: string, asAdmin: boolean) => Promise<void>;
+  admit: (roomId: string, playerId: string, asAdmin: boolean, sessionId: string | undefined) => Promise<boolean>;
   /** Broadcast to everyone in the room channel (occupants + admin). */
   toRoom: RoomBroadcast;
   /** Broadcast to the whole space (door visibility for players near the door). */
@@ -62,8 +75,11 @@ export interface RoomAdminManagerDeps {
 }
 
 export interface RoomAdminManager {
-  /** Feed a room-access event; effects broadcast asynchronously. */
-  dispatch: (roomId: string, event: RoomAdminEvent) => void;
+  /**
+   * Feed a room-access event; effects broadcast asynchronously. A `knock` must
+   * carry the knocking session's id so a since-replaced session cannot admit.
+   */
+  dispatch: (roomId: string, event: RoomAdminEvent, sessionId?: string) => void;
   /** The current pending-knock count for a room (test/introspection only). */
   settle: () => Promise<void>;
 }
@@ -72,6 +88,8 @@ interface RoomRuntime {
   state: RoomAdminState;
   knockTimers: Map<string, NodeJS.Timeout>;
   reclaimTimers: Map<string, NodeJS.Timeout>;
+  /** The session each pending (or being-admitted) knock came from. */
+  knockSessions: Map<string, string>;
   queue: Promise<void>;
   /** Dispatches queued or running; the room entry may only be dropped at 0. */
   pending: number;
@@ -79,6 +97,7 @@ interface RoomRuntime {
 
 export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminManager {
   const rooms = new Map<string, RoomRuntime>();
+  const now = deps.now ?? Date.now;
 
   const named = (playerId: string): { id: string; name: string } => ({ id: playerId, name: deps.resolveName(playerId) });
 
@@ -96,13 +115,53 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
   };
   const clearKnockTimer = (room: RoomRuntime, playerId: string): void => clearTimer(room.knockTimers, playerId);
 
-  const apply = async (roomId: string, room: RoomRuntime, event: RoomAdminEvent): Promise<void> => {
+  const isStale = (room: RoomRuntime, playerId: string): boolean => {
+    const sessionId = room.knockSessions.get(playerId);
+    return sessionId !== undefined && !deps.isCurrentSession(playerId, sessionId);
+  };
+
+  const apply = async (roomId: string, room: RoomRuntime, event: RoomAdminEvent, sessionId?: string): Promise<void> => {
+    if (event.type === "reclaim-expired") {
+      // Expiry touches no occupancy, so it needs no room lookup: clearing the
+      // claim can never be held hostage by a failing database read.
+      await step(roomId, room, event, null);
+      return;
+    }
     const ctx = await deps.getRoomContext(roomId);
     if (!ctx) {
       deps.log.warn({ roomId, event: event.type }, "room-admin dispatch for unknown room");
       return;
     }
-    const { state, effects } = roomAdminTransition(room.state, event, { capacity: ctx.capacity });
+    if (event.type === "knock") {
+      // Re-check the knocking session now that the knock's turn has come: a
+      // reload may have replaced it while it sat in the queue.
+      if (sessionId !== undefined && !deps.isCurrentSession(event.playerId, sessionId)) {
+        deps.log.info({ roomId, playerId: event.playerId }, "dropping knock from a replaced session");
+        return;
+      }
+      if (sessionId !== undefined) room.knockSessions.set(event.playerId, sessionId);
+      else room.knockSessions.delete(event.playerId);
+    }
+    if (event.type === "approve" || event.type === "toggle-allow-all") {
+      // Withdraw knocks whose session was replaced before they can be admitted.
+      for (const knocker of room.state.knocks.filter((k) => isStale(room, k))) {
+        await step(roomId, room, { type: "leave", playerId: knocker }, ctx);
+      }
+    }
+    await step(roomId, room, event, ctx);
+    // A knock that ended without registering (stay / capacity) keeps no binding.
+    if (event.type === "knock" && !room.state.knocks.includes(event.playerId)) room.knockSessions.delete(event.playerId);
+  };
+
+  const step = async (
+    roomId: string,
+    room: RoomRuntime,
+    event: RoomAdminEvent,
+    ctx: { capacity: number; spaceId: string } | null,
+  ): Promise<void> => {
+    // Only `reclaim-expired` runs without a context, and it changes no occupancy.
+    const capacity = ctx?.capacity ?? Number.POSITIVE_INFINITY;
+    const { state, effects } = roomAdminTransition(room.state, event, { capacity, now: now(), reclaimMs: deps.reclaimMs });
     room.state = state;
 
     for (const effect of effects) {
@@ -110,7 +169,14 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
         case "admit": {
           // Side effects (join + grant) must land before the knocker is told to
           // enter, so the downstream seat/LiveKit checks see the grant.
-          await deps.admit(roomId, effect.playerId, effect.asAdmin);
+          const knockSession = room.knockSessions.get(effect.playerId);
+          room.knockSessions.delete(effect.playerId);
+          if (!(await deps.admit(roomId, effect.playerId, effect.asAdmin, knockSession))) {
+            // The session was replaced mid-admission: nothing was granted, so
+            // take the player straight back out rather than leave a phantom.
+            await step(roomId, room, { type: "leave", playerId: effect.playerId }, ctx);
+            break;
+          }
           deps.toPlayer(effect.playerId, "knock-result", { roomId, result: "approved" });
           // The room-scoped admin-changed / room-open-state broadcasts fired
           // before this player joined the channel, so seed their HUD directly
@@ -126,7 +192,7 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
           deps.toPlayer(effect.playerId, "room-open-state", {
             roomId,
             allowAll: state.allowAll,
-            atCapacity: state.occupants.length >= ctx.capacity,
+            atCapacity: state.occupants.length >= capacity,
           });
           // Knocks queued before this player joined the channel (e.g. while a
           // reloading admin was away) — seed the list so they can be answered.
@@ -135,13 +201,19 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
           }
           break;
         }
-        case "reclaim-registered":
+        case "reclaim-registered": {
           clearTimer(room.reclaimTimers, effect.playerId);
-          room.reclaimTimers.set(
-            effect.playerId,
-            setTimeout(() => dispatch(roomId, { type: "reclaim-expired", playerId: effect.playerId }), deps.reclaimMs),
-          );
+          const { playerId } = effect;
+          const timer = setTimeout(() => {
+            // Disarm first: the bookkeeping never outlives the timer, whatever
+            // happens to the expiry dispatch (the claim also carries its own
+            // expiresAt, so a lost dispatch cannot extend it).
+            if (room.reclaimTimers.get(playerId) === timer) room.reclaimTimers.delete(playerId);
+            dispatch(roomId, { type: "reclaim-expired", playerId });
+          }, Math.max(0, effect.expiresAt - now()));
+          room.reclaimTimers.set(playerId, timer);
           break;
+        }
         case "reclaim-cleared":
           clearTimer(room.reclaimTimers, effect.playerId);
           break;
@@ -164,12 +236,14 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
           break;
         case "knock-resolved":
           clearKnockTimer(room, effect.playerId);
+          room.knockSessions.delete(effect.playerId);
           // `canceled` is client-initiated — the knocker already knows.
           if (effect.result !== "canceled") {
             deps.toPlayer(effect.playerId, "knock-result", { roomId, result: effect.result });
           }
           break;
         case "room-open-state":
+          if (!ctx) break;
           deps.toSpace(ctx.spaceId, "room-open-state", {
             roomId,
             allowAll: effect.allowAll,
@@ -185,16 +259,23 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
     deps.persist(roomId, snapshotOf(room.state));
   };
 
-  const dispatch = (roomId: string, event: RoomAdminEvent): void => {
+  const dispatch = (roomId: string, event: RoomAdminEvent, sessionId?: string): void => {
     let room = rooms.get(roomId);
     if (!room) {
-      room = { state: EMPTY_ROOM, knockTimers: new Map(), reclaimTimers: new Map(), queue: Promise.resolve(), pending: 0 };
+      room = {
+        state: EMPTY_ROOM,
+        knockTimers: new Map(),
+        reclaimTimers: new Map(),
+        knockSessions: new Map(),
+        queue: Promise.resolve(),
+        pending: 0,
+      };
       rooms.set(roomId, room);
     }
     const current = room;
     current.pending += 1;
     current.queue = current.queue
-      .then(() => apply(roomId, current, event))
+      .then(() => apply(roomId, current, event, sessionId))
       .catch((error: unknown) => {
         deps.log.error({ err: error, roomId, event }, "room-admin dispatch failed");
       })
