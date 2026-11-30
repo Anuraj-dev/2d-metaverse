@@ -141,6 +141,12 @@ spotlight it, click again to unpin. The room admin keeps their door switch and a
 meeting's top bar and People tab, so knocks never cover the grid. In `npm run dev` (mock mode) sitting in any
 room seat plays a demo meeting.
 
+In a meeting you can **raise your hand** (H; others see a numbered badge and a queue in People), send a
+**reaction** (R, then 1–5: thumbs up, heart, haha, celebrate, fire) and switch to **speaker view** (L) where
+whoever is talking gets the big tile. **Who is speaking** is always visible: a pulsing green frame on their
+tile, "Aanya is speaking" in the top bar, and in the world a sound-bar badge above their name. Hands are
+not remembered for people who join later.
+
 **Status & caveats:** Live. All start/join/leave/end rules live in exactly one pure state machine,
 `backend/src/meeting.ts` (exhaustively tested in `backend/test/meeting.test.ts`) — never re-derived in
 socket handlers or frontend. `backend/src/meeting-manager.ts` is the side-effect shell (countdown timers,

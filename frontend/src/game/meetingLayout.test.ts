@@ -161,3 +161,36 @@ describe("bestGridDims", () => {
     }
   });
 });
+
+describe("speaker view (speakerKey)", () => {
+  const cam = (key: string, order: number, source: "camera" | "screen" = "camera") => ({
+    key,
+    participantId: key.split(":")[0] ?? key,
+    source,
+    self: false,
+    hasVideo: false,
+    order,
+  });
+  const tiles = [cam("a:camera", 0), cam("b:camera", 1), cam("c:camera", 2)];
+
+  it.each([
+    { name: "spotlights the speaker", input: { tiles, manualFocusKey: null, speakerKey: "b:camera" }, out: "b:camera" },
+    { name: "a pin beats the speaker", input: { tiles, manualFocusKey: "c:camera", speakerKey: "b:camera" }, out: "c:camera" },
+    {
+      name: "a screen share beats the speaker",
+      input: { tiles: [...tiles, cam("a:screen", 3, "screen")], manualFocusKey: null, speakerKey: "b:camera" },
+      out: "a:screen",
+    },
+    { name: "an absent speaker key is ignored", input: { tiles, manualFocusKey: null, speakerKey: "zz:camera" }, out: null },
+    { name: "null keeps the grid", input: { tiles, manualFocusKey: null, speakerKey: null }, out: null },
+    { name: "a lone tile stays a grid", input: { tiles: [cam("a:camera", 0)], manualFocusKey: null, speakerKey: "a:camera" }, out: null },
+  ])("$name", ({ input, out }) => {
+    expect(resolveFocusKey(input)).toBe(out);
+  });
+
+  it("puts everyone else in the filmstrip", () => {
+    const arr = arrangeMeeting({ tiles, manualFocusKey: null, speakerKey: "b:camera" });
+    expect(arr.mode).toBe("focus");
+    expect(arr.filmstrip).toEqual(["a:camera", "c:camera"]);
+  });
+});

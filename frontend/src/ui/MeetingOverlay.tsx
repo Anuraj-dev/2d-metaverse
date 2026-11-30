@@ -14,7 +14,18 @@
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { DoorOpen, LogOut, MessageSquare, Star, Users, X } from "lucide-react";
+import {
+  DoorOpen,
+  Hand,
+  LayoutGrid,
+  LogOut,
+  MessageSquare,
+  Smile,
+  Star,
+  UserSquare2,
+  Users,
+  X,
+} from "lucide-react";
 import "@livekit/components-styles";
 import {
   SERVER_EVENTS,
@@ -22,6 +33,8 @@ import {
   type ChatCooldownPayload,
   type MeetingChatMessage,
   type MeetingParticipant,
+  type MeetingReaction,
+  type MeetingSignalMessage,
 } from "@metaverse/shared";
 import { bus } from "../game/eventBus";
 import { chatCooldownNotice } from "../game/chatCooldown";
@@ -32,6 +45,17 @@ import {
   setMeetingChatOpen,
 } from "../game/meetingChat";
 import { peopleOrder, rosterChangeText, rosterChanges } from "../game/meetingRoster";
+import {
+  BURST_MS,
+  EMPTY_SIGNALS,
+  applySignal,
+  expireBurst,
+  handPosition,
+  latestBurstById,
+  nextSpotlight,
+  pruneSignals,
+  speakingSummary,
+} from "../game/meetingSignals";
 import { adminPanelView } from "../game/roomAccess";
 import { sharedNet } from "../net/shared";
 import { roomAdminStore } from "./roomAdminStore";
@@ -39,6 +63,9 @@ import { DoorSwitch, KnockRequestList } from "./KnockRequests";
 import MeetingGrid from "./MeetingGrid";
 import MeetingChatPanel from "./MeetingChatPanel";
 import PixelAvatar from "./PixelAvatar";
+import ReactionIcon from "./ReactionIcon";
+import { REACTIONS, REACTION_META } from "./reactionMeta";
+import { useSpeakingIds } from "./useSpeakingIds";
 
 /** Which side panel tab is open (null = closed, grid takes the full width). */
 type SidePanel = "chat" | "people" | null;
@@ -67,6 +94,23 @@ function writePanelPref(panel: SidePanel): void {
   } catch {
     // Session storage unavailable (private mode) — the state still tracks it.
   }
+}
+
+/** Grid (everyone equal) or Speaker (the talker gets the big tile). */
+type LayoutMode = "grid" | "speaker";
+const LAYOUT_KEY = "meeting-layout";
+function readLayoutPref(): LayoutMode {
+  try {
+    return sessionStorage.getItem(LAYOUT_KEY) === "speaker" ? "speaker" : "grid";
+  } catch {
+    return "grid";
+  }
+}
+
+/** Keyboard shortcuts are ignored while typing in a field. */
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
 function readSelfChar(): string | undefined {
@@ -225,10 +269,97 @@ export default function MeetingOverlay({
     return () => window.clearTimeout(id);
   }, [cooldownNotice]);
 
+  // Transient toast over the grid (joins/leaves, raised hands).
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+
+  // Raised hands + reactions (relayed by the server, folded by the pure
+  // meetingSignals module). Ephemeral like the chat: owned for the meeting's life.
+  const [rawSignals, setSignals] = useState(EMPTY_SIGNALS);
+  const [reactOpen, setReactOpen] = useState(false);
+  useEffect(() => {
+    const net = sharedNet();
+    const timers = new Set<number>();
+    const off = net.on(SERVER_EVENTS.meetingSignal, (msg: MeetingSignalMessage) => {
+      bus.emit(SERVER_EVENTS.meetingSignal, msg);
+      setSignals((prev) => applySignal(prev, msg));
+      if (msg.signal.kind === "reaction") {
+        // Expire after the float-up animation. Every burst lives BURST_MS and
+        // they are appended in arrival order, so the due one is the oldest.
+        const t = window.setTimeout(() => {
+          timers.delete(t);
+          setSignals((prev) => (prev.bursts[0] ? expireBurst(prev, prev.bursts[0].key) : prev));
+        }, BURST_MS);
+        timers.add(t);
+      } else if (msg.signal.raised && msg.id !== selfId) {
+        bus.emit("meeting-hand-raised", { id: msg.id, name: msg.name });
+        setToast({ id: Date.now(), text: `${msg.name} raised a hand` });
+      }
+    });
+    return () => {
+      off();
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, [selfId]);
+  // Hands of people who already left are dropped at read time (pure; returns
+  // the same state when nothing changed).
+  const live = pruneSignals(rawSignals, participants.map((p) => p.id));
+  const myHand = handPosition(live, selfId);
+  const toggleHand = () => sharedNet().meetingSignal({ kind: "hand", raised: myHand === null });
+  const sendReaction = (reaction: MeetingReaction) => {
+    sharedNet().meetingSignal({ kind: "reaction", reaction });
+    setReactOpen(false);
+  };
+
+  // Who is talking (muted/blocked filtered out for this viewer).
+  const speaking = useSpeakingIds();
+  const nameOf = new Map(participants.map((p) => [p.id, p.id === selfId ? "You" : p.name]));
+  const talkers = participants.filter((p) => speaking.has(p.id)).map((p) => nameOf.get(p.id) ?? p.name);
+  const speakingLine = speakingSummary(talkers);
+
+  // Layout: Grid, or Speaker view with a sticky spotlight on the active talker.
+  const [layout, setLayoutState] = useState<LayoutMode>(readLayoutPref);
+  const setLayout = (next: LayoutMode) => {
+    setLayoutState(next);
+    try {
+      sessionStorage.setItem(LAYOUT_KEY, next);
+    } catch {
+      // Private mode: the state still tracks it for this meeting.
+    }
+  };
+  // The spotlight is sticky, so it is derived from its previous value; storing
+  // it during render (guarded) is React's sanctioned derived-state pattern.
+  const [spot, setSpot] = useState<string | null>(null);
+  const spotlight =
+    layout === "speaker" ? nextSpotlight(spot, speaking, participants.map((p) => p.id), selfId) : null;
+  if (layout === "speaker" && spotlight !== spot) setSpot(spotlight);
+
+  // Meeting shortcuts (never while typing): H hand, R reactions, L layout,
+  // C chat, P people, Escape closes the reaction tray.
+  // Re-bound every render (no deps) so the handler always sees current state.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!revealed || e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+      const k = e.key.toLowerCase();
+      if (k === "h") toggleHand();
+      else if (k === "r") setReactOpen((o) => !o);
+      else if (k === "l") setLayout(layout === "grid" ? "speaker" : "grid");
+      else if (k === "c") togglePanel("chat");
+      else if (k === "p") togglePanel("people");
+      else if (e.key === "Escape" && reactOpen) setReactOpen(false);
+      else if (reactOpen && /^[1-5]$/.test(e.key)) {
+        const r = REACTIONS[Number(e.key) - 1];
+        if (r) sendReaction(r);
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
   // Join/leave feedback: a transient toast over the grid + a system line in the
   // chat transcript. Diffed against the roster we last rendered (pure helper).
   const lastRoster = useRef<readonly MeetingParticipant[] | null>(null);
-  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   useEffect(() => {
     const prev = lastRoster.current;
     lastRoster.current = participants;
@@ -257,7 +388,9 @@ export default function MeetingOverlay({
   const title = roomId ? roomDisplayName(roomId) : "Meeting room";
   const faces = participants.slice(0, 4);
   const extra = participants.length - faces.length;
-  const people = peopleOrder(participants, selfId, adminId);
+  const people = peopleOrder(participants, selfId, adminId, live.hands.map((h) => h.id));
+  const latestBursts = latestBurstById(live);
+  const handMap = new Map(live.hands.map((h, i) => [h.id, i + 1]));
 
   return (
     <div className="meeting-overlay" data-testid="meeting-overlay" data-revealed={revealed}>
@@ -318,9 +451,19 @@ export default function MeetingOverlay({
               </span>
               <span className="meeting-where-text">
                 <span className="meeting-title">{title}</span>
-                <span className="meeting-sub">
-                  <span className="meeting-live-dot" aria-hidden="true" />
-                  In meeting
+                <span className={`meeting-sub${speakingLine ? " is-speaking" : ""}`}>
+                  {speakingLine ? (
+                    <span className="meeting-talk-bars" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                  ) : (
+                    <span className="meeting-live-dot" aria-hidden="true" />
+                  )}
+                  <span className="meeting-speaking-line" data-testid="meeting-speaking" aria-live="polite">
+                    {speakingLine ?? "In meeting"}
+                  </span>
                   <span className="meeting-sep" aria-hidden="true">·</span>
                   <span
                     className="meeting-timer"
@@ -343,7 +486,7 @@ export default function MeetingOverlay({
             >
               <span className="meeting-faces-stack" aria-hidden="true">
                 {faces.map((p) => (
-                  <span key={p.id} className="meeting-face">
+                  <span key={p.id} className={`meeting-face${speaking.has(p.id) ? " is-speaking" : ""}`}>
                     <PixelAvatar playerId={p.id} char={p.id === selfId ? selfChar : undefined} scale={1} />
                   </span>
                 ))}
@@ -356,6 +499,58 @@ export default function MeetingOverlay({
             </button>
 
             <div className="meeting-actions">
+              <button
+                type="button"
+                className={`meeting-tab-btn meeting-hand-btn${myHand !== null ? " raised" : ""}`}
+                onClick={toggleHand}
+                aria-pressed={myHand !== null}
+                aria-label={myHand !== null ? "Lower hand" : "Raise hand"}
+                title={myHand !== null ? "Lower hand (H)" : "Raise hand (H)"}
+                data-testid="meeting-hand-toggle"
+              >
+                <Hand size={18} aria-hidden="true" />
+              </button>
+              <div className="meeting-react">
+                <button
+                  type="button"
+                  className={`meeting-tab-btn${reactOpen ? " active" : ""}`}
+                  onClick={() => setReactOpen((o) => !o)}
+                  aria-expanded={reactOpen}
+                  aria-label="Send a reaction"
+                  title="React (R)"
+                  data-testid="meeting-react-toggle"
+                >
+                  <Smile size={18} aria-hidden="true" />
+                </button>
+                {reactOpen && (
+                  <div className="meeting-react-tray" role="menu" aria-label="Reactions">
+                    {REACTIONS.map((r, i) => (
+                      <button
+                        key={r}
+                        type="button"
+                        role="menuitem"
+                        className="meeting-react-btn"
+                        onClick={() => sendReaction(r)}
+                        aria-label={REACTION_META[r].label}
+                        title={`${REACTION_META[r].label} (${i + 1})`}
+                      >
+                        <ReactionIcon reaction={r} size={22} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="meeting-tab-btn meeting-layout-btn"
+                onClick={() => setLayout(layout === "grid" ? "speaker" : "grid")}
+                aria-label={layout === "grid" ? "Switch to speaker view" : "Switch to grid view"}
+                title={layout === "grid" ? "Speaker view (L)" : "Grid view (L)"}
+                data-testid="meeting-layout-toggle"
+              >
+                {layout === "grid" ? <UserSquare2 size={18} aria-hidden="true" /> : <LayoutGrid size={18} aria-hidden="true" />}
+              </button>
+              <span className="meeting-actions-sep" aria-hidden="true" />
               {adminRoom && adminView.badge && (
                 <span
                   className={`meeting-admin-chip${adminView.isAdmin ? " is-you" : ""}`}
@@ -374,11 +569,27 @@ export default function MeetingOverlay({
                 className={`meeting-tab-btn${panel === "people" ? " active" : ""}`}
                 onClick={() => togglePanel("people")}
                 aria-pressed={panel === "people"}
-                aria-label={knocks.length > 0 ? `People, ${knocks.length} waiting to join` : "People"}
+                aria-label={
+                  knocks.length > 0
+                    ? `People, ${knocks.length} waiting to join`
+                    : live.hands.length > 0
+                      ? `People, ${live.hands.length} hands raised`
+                      : "People"
+                }
+                title="People (P)"
                 data-testid="meeting-people-toggle"
               >
                 <Users size={18} aria-hidden="true" />
-                {knocks.length > 0 && <span className="meeting-badge meeting-badge-alert">{knocks.length}</span>}
+                {knocks.length > 0 ? (
+                  <span className="meeting-badge meeting-badge-alert">{knocks.length}</span>
+                ) : (
+                  live.hands.length > 0 && (
+                    <span className="meeting-badge meeting-badge-hand">
+                      <Hand size={10} aria-hidden="true" />
+                      {live.hands.length}
+                    </span>
+                  )
+                )}
               </button>
               <button
                 type="button"
@@ -386,6 +597,7 @@ export default function MeetingOverlay({
                 onClick={() => togglePanel("chat")}
                 aria-pressed={panel === "chat"}
                 aria-label={chat.unread > 0 ? `Chat, ${chat.unread} unread` : "Chat"}
+                title="Chat (C)"
                 data-testid="meeting-chat-toggle"
               >
                 <MessageSquare size={18} aria-hidden="true" />
@@ -402,7 +614,25 @@ export default function MeetingOverlay({
 
           <div className="meeting-body" data-panel={panel ?? "none"}>
             <div className="meeting-grid-wrap">
-              <MeetingGrid participants={participants} selfId={selfId} selfChar={selfChar} adminId={adminId} />
+              <MeetingGrid
+                participants={participants}
+                selfId={selfId}
+                selfChar={selfChar}
+                adminId={adminId}
+                hands={handMap}
+                bursts={latestBursts}
+                speakerFocusId={spotlight}
+              />
+              {/* Meet-style reaction stream: who reacted, rising from the corner,
+                  so a reaction reads even when its tile is off-screen. */}
+              <div className="meeting-reaction-stream" aria-live="polite">
+                {live.bursts.map((b) => (
+                  <span key={b.key} className="meeting-reaction-chip">
+                    <ReactionIcon reaction={b.reaction} size={18} />
+                    <span>{b.id === selfId ? "You" : b.name}</span>
+                  </span>
+                ))}
+              </div>
               {participants.length <= 1 && (
                 <div className="meeting-solo" role="status">
                   <strong>You're the only one here</strong>
@@ -498,6 +728,24 @@ export default function MeetingOverlay({
                         <KnockRequestList roomId={adminRoom} requests={knocks} variant="row" />
                       </div>
                     )}
+                    {live.hands.length > 0 && (
+                      <div className="meeting-people-section">
+                        <h3>Raised hands ({live.hands.length})</h3>
+                        <ol className="meeting-hand-queue">
+                          {live.hands.map((h) => (
+                            <li key={h.id}>
+                              <Hand size={12} aria-hidden="true" />
+                              <span>{h.id === selfId ? "You" : h.name}</span>
+                              {h.id === selfId && (
+                                <button type="button" className="meeting-hand-lower" onClick={toggleHand}>
+                                  Lower
+                                </button>
+                              )}
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
                     <div className="meeting-people-section">
                       <h3>In this meeting ({participants.length})</h3>
                       <ul className="meeting-people-list">
@@ -507,6 +755,18 @@ export default function MeetingOverlay({
                               <PixelAvatar playerId={p.id} char={p.id === selfId ? selfChar : undefined} scale={1} />
                             </span>
                             <span className="meeting-person-name">{p.name}</span>
+                            {speaking.has(p.id) && (
+                              <span className="meeting-talk-bars" aria-label="speaking">
+                                <i />
+                                <i />
+                                <i />
+                              </span>
+                            )}
+                            {handMap.has(p.id) && (
+                              <span className="meeting-tag meeting-tag-hand" title="Hand raised">
+                                <Hand size={10} aria-hidden="true" /> {handMap.get(p.id)}
+                              </span>
+                            )}
                             {p.id === selfId && <span className="meeting-tag">You</span>}
                             {p.id === adminId && (
                               <span className="meeting-tag meeting-tag-admin">

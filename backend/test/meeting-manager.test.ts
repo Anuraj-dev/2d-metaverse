@@ -321,4 +321,48 @@ describe("meeting manager", () => {
       ]);
     });
   });
+
+  describe("in-meeting signals (reactions + hands)", () => {
+    async function startMeeting(manager: MeetingManager, setSnapshot: (s: RoomMeetingSnapshot) => void) {
+      setSnapshot({ occupants: ["a", "b"], seated: ["a", "b"] });
+      manager.dispatch(ROOM, { type: "sit", playerId: "b" });
+      await manager.settle();
+      await vi.advanceTimersByTimeAsync(COUNTDOWN_MS);
+      await manager.settle();
+    }
+
+    it("relays a reaction to every participant (sender included), named", async () => {
+      const { manager, sends, setSnapshot } = makeManager();
+      await startMeeting(manager, setSnapshot);
+      manager.signal(ROOM, "b", { kind: "reaction", reaction: "heart" });
+      await manager.settle();
+      const payload = { roomId: ROOM, id: "b", name: "bob", signal: { kind: "reaction", reaction: "heart" } };
+      expect(sends).toEqual([
+        { playerId: "a", event: "meeting-signal", payload },
+        { playerId: "b", event: "meeting-signal", payload },
+      ]);
+    });
+
+    it("relays a raised hand and drops one from a non-participant", async () => {
+      const { manager, sends, setSnapshot } = makeManager();
+      await startMeeting(manager, setSnapshot);
+      manager.signal(ROOM, "c", { kind: "hand", raised: true });
+      manager.signal(ROOM, "a", { kind: "hand", raised: true });
+      await manager.settle();
+      expect(sends.map((x) => [x.playerId, (x.payload as { id: string }).id])).toEqual([
+        ["a", "a"],
+        ["b", "a"],
+      ]);
+    });
+
+    it("drops signals when no meeting is live", async () => {
+      const { manager, sends, setSnapshot } = makeManager();
+      setSnapshot({ occupants: ["a"], seated: ["a"] });
+      manager.dispatch(ROOM, { type: "sit", playerId: "a" });
+      await manager.settle();
+      manager.signal(ROOM, "a", { kind: "reaction", reaction: "party" });
+      await manager.settle();
+      expect(sends).toEqual([]);
+    });
+  });
 });

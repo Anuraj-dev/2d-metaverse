@@ -146,6 +146,7 @@ into the modules).
 | `game/audioZones.ts` | room rects → audio zones; (my zone, their zone, distance) → volume |
 | `game/interactables.ts` | Tiled objects → interactable defs + hit test |
 | `game/meetingUi.ts` | server meeting-lifecycle events → client meeting state + portal-in/out actions |
+| `game/meetingSignals.ts` | raised-hand queue, reaction bursts, speaker-view spotlight, "X is speaking" line |
 | `game/meetingRoster.ts` | meeting roster diffs (join/leave copy), People-panel order, per-player tile tint, avatar scale |
 | `game/portalHandoff.ts` | Phase A/B portal handoff (reveal exactly once, either completion order) |
 | `game/portalCinematic.ts` | Phase A generation guard + effect-injected sequence driver (`runPortalCinematic`): which async cinematic callbacks may still capture/finish/sleep, and the zoom→capture→finish wiring |
@@ -557,6 +558,24 @@ by side. A side panel holds **Chat** (grouped runs, your lines on the right,
 join/leave system lines) and **People** (you, admin, everyone; the admin also
 gets the door switch + approve/deny there). Join/leave diffs come from the pure
 `rosterChanges`/`rosterChangeText`; a solo hint explains how others join.
+
+**Hands, reactions, who's talking** (pure `game/meetingSignals.ts`): `meeting-signal`
+(`{kind:"reaction", reaction}` from the fixed `MEETING_REACTIONS` id set, or
+`{kind:"hand", raised}`) is a stateless server relay with the same gate as meeting
+chat (`meeting-manager.signal`: live participants only, per-socket, block-filtered,
+rate-limited `RATE_LIMITS.meetingSignal*`). The client folds relays into a
+raise-order hand queue + short-lived reaction bursts (tile float-up + a corner
+stream with the sender's name); hands of leavers are pruned at read time, and
+latecomers don't see earlier hands (documented caveat). Speaking is shown at
+every level from `speakingState` (muted/blocked filtered, `ui/useSpeakingIds`):
+a green outer frame + pulse on the tile, "X is speaking" in the top bar, a ring
+on the face stack, bars in People — and in the world a pulsing foot ring plus a
+paper sound-bar badge above the nameplate. **Speaker view** (`L`) spotlights the
+talker with Meet-style stickiness (`nextSpotlight`; your own voice never steals
+it; a pin or screen share still wins via `resolveFocusKey`'s `speakerKey`).
+Shortcuts while not typing: `H` hand, `R` reactions (`1`–`5` pick), `L` layout,
+`C` chat, `P` people. A raised hand by someone else plays the notify-class
+`meeting-hand-raised` cue; reactions are silent.
 
 **Room admin docking (no overlap)**: room-admin state lives in one ref-counted
 external store (`ui/roomAdminStore.ts`) held live by the in-world

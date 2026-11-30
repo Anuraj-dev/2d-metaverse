@@ -85,3 +85,12 @@ describe("avatarScaleFor", () => {
     expect(avatarScaleFor(h)).toBe(scale);
   });
 });
+
+describe("peopleOrder with raised hands", () => {
+  it("lists raised hands right after you, in raise order, ahead of the admin", () => {
+    expect(peopleOrder([a, b, c, d, me], "me", "a", ["d", "b"]).map((p) => p.id)).toEqual(["me", "d", "b", "a", "c"]);
+  });
+  it("your own raised hand still keeps you first", () => {
+    expect(peopleOrder([b, me], "me", null, ["me", "b"]).map((p) => p.id)).toEqual(["me", "b"]);
+  });
+});

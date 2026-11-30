@@ -39,17 +39,25 @@ export function rosterChangeText(changes: RosterChanges): string | null {
 }
 
 /**
- * People-panel order: you first, then the room admin, then everyone else
+ * People-panel order: you first, then raised hands in the order they went up
+ * (the order to call on them), then the room admin, then everyone else
  * alphabetically (case-insensitive) — stable and easy to scan.
  */
 export function peopleOrder(
   participants: readonly MeetingParticipant[],
   selfId: string,
   adminId: string | null,
+  handOrder: readonly string[] = [],
 ): MeetingParticipant[] {
-  const rank = (p: MeetingParticipant) => (p.id === selfId ? 0 : p.id === adminId ? 1 : 2);
+  const handRank = new Map(handOrder.map((id, i) => [id, i]));
+  const rank = (p: MeetingParticipant) =>
+    p.id === selfId ? 0 : handRank.has(p.id) ? 1 : p.id === adminId ? 2 : 3;
   return [...participants].sort(
-    (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || (a.id < b.id ? -1 : 1),
+    (a, b) =>
+      rank(a) - rank(b) ||
+      (handRank.get(a.id) ?? 0) - (handRank.get(b.id) ?? 0) ||
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
+      (a.id < b.id ? -1 : 1),
   );
 }
 

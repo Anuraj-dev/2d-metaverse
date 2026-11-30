@@ -53,7 +53,7 @@ describe("MockNet", () => {
     // A demo visitor knocks after a beat; approving clears the queue.
     vi.advanceTimersByTime(2540);
     expect(pending.at(-1)?.knocks.length).toBe(1);
-    net.approveKnock("1", "npc1");
+    net.approveKnock("1", "npc4");
     expect(pending.at(-1)?.knocks.length).toBe(0);
     net.disconnect();
   });

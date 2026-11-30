@@ -20,6 +20,7 @@ import {
   type ClientToServerEvents,
   type Dir,
   type InitPayload,
+  type MeetingSignalPayload,
   type PlayerState,
   type ServerToClientEvents,
 } from "@metaverse/shared";
@@ -42,6 +43,8 @@ export interface Net {
   sit(roomId: string, seatId: number): void;
   stand(): void;
   meetingChat(text: string): void;
+  /** A reaction or hand raise/lower, relayed to the meeting's participants. */
+  meetingSignal(signal: MeetingSignalPayload): void;
   boardSit(tableId: string, seat: number): void;
   boardStand(): void;
   boardAccept(tableId: string): void;
@@ -151,6 +154,9 @@ export class RealNet implements Net {
   }
   meetingChat(text: string) {
     this.socket.emit(CLIENT_EVENTS.meetingChat, { text });
+  }
+  meetingSignal(signal: MeetingSignalPayload) {
+    this.socket.emit(CLIENT_EVENTS.meetingSignal, signal);
   }
   boardSit(tableId: string, seat: number) {
     this.socket.emit(CLIENT_EVENTS.boardSit, { tableId: tableId as BoardTableId, seat });
@@ -284,7 +290,7 @@ export class MockNet implements Net {
     // Fake a visitor knocking shortly after, so the approve/deny toast is testable.
     if (this.knockDemoTimer) clearTimeout(this.knockDemoTimer);
     this.knockDemoTimer = window.setTimeout(() => {
-      this.bus.emit(SERVER_EVENTS.knockPending, { roomId, knocks: [{ id: "npc1", name: NAMES[0] }] });
+      this.bus.emit(SERVER_EVENTS.knockPending, { roomId, knocks: [{ id: "npc4", name: NAMES[3] }] });
     }, 2500);
   }
   cancelKnock() {
@@ -326,6 +332,12 @@ export class MockNet implements Net {
       );
   }
 
+  meetingSignal(signal: MeetingSignalPayload) {
+    // Echo like the server (sender included in the fan-out).
+    const roomId = this.meetingRoomId ?? "1";
+    this.bus.emit(SERVER_EVENTS.meetingSignal, { roomId, id: this.selfId, name: this.name, signal });
+  }
+
   /* --- Meetings: a local sandbox so the meeting surface is reachable in dev.
    * Sitting in a room seat plays the server's sequence with two demo
    * participants: countdown → started → a latecomer joins → chat line. */
@@ -345,8 +357,14 @@ export class MockNet implements Net {
     at(durationMs + 3500, () =>
       this.bus.emit(SERVER_EVENTS.meetingChat, { roomId, id: a.id, name: a.name, text: "hey all, can everyone hear me?" }),
     );
+    at(durationMs + 4500, () =>
+      this.bus.emit(SERVER_EVENTS.meetingSignal, { roomId, id: a.id, name: a.name, signal: { kind: "reaction", reaction: "heart" } }),
+    );
     at(durationMs + 6000, () =>
       this.bus.emit(SERVER_EVENTS.meetingParticipantJoined, { roomId, participant: c, participants: [me, a, b, c] }),
+    );
+    at(durationMs + 7500, () =>
+      this.bus.emit(SERVER_EVENTS.meetingSignal, { roomId, id: b.id, name: b.name, signal: { kind: "hand", raised: true } }),
     );
   }
   private endDemoMeeting() {

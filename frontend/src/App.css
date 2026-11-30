@@ -3041,3 +3041,208 @@ html, body, #root {
   .meet-stage-grid { gap: 8px; }
   .meet-filmstrip { height: 84px; }
 }
+
+/* ---- Who is talking: unmistakable, at every level ---------------------------
+   Tile: a thick green frame drawn OUTSIDE the tile (outline is never clipped by
+   the tile's own overflow) + a pulse; nameplate turns green with talk bars.
+   Top bar: "Aanya is speaking" replaces "In meeting". Face stack + People list
+   light up too. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.meet-tile { transition: outline-color 120ms ease, box-shadow 160ms ease; outline: 4px solid transparent; outline-offset: 2px; }
+.meet-tile.is-speaking {
+  outline-color: #7ee787;
+  border-color: #3f7a26;
+  box-shadow: 4px 4px 0 var(--hud-shadow), 0 0 0 2px #3f7a26, 0 0 22px 6px rgba(126, 231, 135, 0.55);
+  animation: meet-tile-talk 1.1s ease-in-out infinite;
+}
+@keyframes meet-tile-talk {
+  50% { box-shadow: 4px 4px 0 var(--hud-shadow), 0 0 0 2px #3f7a26, 0 0 34px 10px rgba(126, 231, 135, 0.7); }
+}
+.meet-tile:focus-visible { outline-color: #fff8df; }
+.meet-tile.is-speaking .meet-nameplate { background: #e1ecc8; border-color: #3f7a26; }
+.meet-tile.is-speaking .meet-tile-avatar .pixel-avatar { animation: meet-avatar-talk 0.5s ease-in-out infinite; }
+@keyframes meet-avatar-talk { 50% { transform: translateY(-3%); } }
+:root[data-reduced-motion="true"] .meet-tile.is-speaking,
+:root[data-reduced-motion="true"] .meet-tile.is-speaking .meet-tile-avatar .pixel-avatar { animation: none; }
+
+.meeting-sub.is-speaking { color: #3f7a26; }
+.meeting-speaking-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; }
+.meeting-talk-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 11px; flex: none; }
+.meeting-talk-bars i {
+  width: 3px;
+  height: 100%;
+  background: var(--hud-active);
+  animation: meet-talk 0.7s ease-in-out infinite;
+}
+.meeting-talk-bars i:nth-child(2) { animation-delay: 0.15s; }
+.meeting-talk-bars i:nth-child(3) { animation-delay: 0.3s; }
+:root[data-reduced-motion="true"] .meeting-talk-bars i { animation: none; }
+.meeting-face.is-speaking { border-color: #3f7a26; box-shadow: 0 0 0 2px #7ee787; z-index: 1; }
+
+/* ---- Raised hands ---- */
+.meet-hand {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border: 2px solid var(--hud-border);
+  border-radius: 3px;
+  background: #eeae3c;
+  color: var(--hud-ink);
+  font-size: 12px;
+  font-weight: 900;
+  box-shadow: 2px 2px 0 var(--hud-shadow);
+  animation: meet-hand-wave 1.4s ease-in-out infinite;
+  transform-origin: 50% 100%;
+  z-index: 2;
+}
+.meet-tile-filmstrip .meet-hand { top: 4px; left: 4px; padding: 1px 5px; font-size: 10px; }
+@keyframes meet-hand-wave { 0%, 60%, 100% { transform: rotate(0); } 70% { transform: rotate(-10deg); } 85% { transform: rotate(8deg); } }
+:root[data-reduced-motion="true"] .meet-hand { animation: none; }
+.meet-tile.has-hand:not(.is-speaking) { border-color: #b07a16; }
+.meeting-hand-btn.raised { background: #eeae3c; color: var(--hud-ink); }
+.meeting-badge-hand { background: #eeae3c; gap: 1px; padding: 0 4px; }
+.meeting-tag-hand { color: #8a6514; border-color: rgba(201, 154, 46, 0.6); background: rgba(238, 174, 60, 0.25); }
+.meeting-hand-queue { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; counter-reset: hand; }
+.meeting-hand-queue li {
+  counter-increment: hand;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 2px solid rgba(201, 154, 46, 0.6);
+  border-radius: 3px;
+  background: rgba(238, 174, 60, 0.18);
+  font-size: 13px;
+  font-weight: 800;
+}
+.meeting-hand-queue li::before { content: counter(hand); min-width: 14px; color: #8a6514; font-weight: 900; }
+.meeting-hand-queue li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meeting-hand-lower {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 2px solid var(--hud-border);
+  border-radius: 3px;
+  background: var(--hud-paper);
+  color: var(--hud-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+/* ---- Reactions ---- */
+.meeting-react { position: relative; }
+.meeting-react-tray {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  background: var(--hud-paper);
+  border: 3px solid var(--hud-border);
+  border-radius: 4px;
+  box-shadow: 4px 4px 0 var(--hud-shadow);
+  z-index: 10;
+  animation: room-toast-in 0.15s ease-out;
+}
+.meeting-react-btn {
+  width: 42px;
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+.meeting-react-btn:hover,
+.meeting-react-btn:focus-visible { background: var(--hud-paper-hover); border-color: rgba(117, 69, 37, 0.35); transform: translateY(-2px) scale(1.1); }
+.meet-burst {
+  position: absolute;
+  left: 50%;
+  bottom: 22%;
+  translate: -50% 0;
+  display: inline-flex;
+  padding: 8px;
+  border-radius: 50%;
+  background: rgba(255, 248, 223, 0.9);
+  border: 2px solid var(--hud-border);
+  box-shadow: 2px 2px 0 var(--hud-shadow);
+  pointer-events: none;
+  animation: meet-burst 2.6s ease-out forwards;
+  z-index: 3;
+}
+.meet-tile-filmstrip .meet-burst { padding: 4px; }
+@keyframes meet-burst {
+  0% { opacity: 0; transform: translateY(20px) scale(0.4); }
+  12% { opacity: 1; transform: translateY(0) scale(1.15); }
+  22% { transform: translateY(-4px) scale(1); }
+  80% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-70px) scale(0.9); }
+}
+.meeting-reaction-stream {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 3;
+}
+.meeting-reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 6px;
+  border: 2px solid var(--hud-border);
+  border-radius: 14px;
+  background: var(--hud-paper);
+  box-shadow: 2px 2px 0 var(--hud-shadow);
+  color: var(--hud-ink);
+  font-size: 12px;
+  font-weight: 800;
+  animation: meet-chip 2.6s ease-out forwards;
+}
+@keyframes meet-chip {
+  0% { opacity: 0; transform: translateY(12px); }
+  10% { opacity: 1; transform: none; }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-24px); }
+}
+:root[data-reduced-motion="true"] .meet-burst,
+:root[data-reduced-motion="true"] .meeting-reaction-chip { animation-duration: 0.01s; animation-delay: 2.5s; }
+@media (max-width: 900px) {
+  .meeting-speaking-line { max-width: 22ch; }
+}
+@media (max-width: 720px) {
+  .meeting-react-tray { left: auto; right: -40px; translate: none; }
+  .meeting-react-btn { width: 38px; height: 38px; }
+}
+@media (max-width: 720px) {
+  .meeting-layout-btn { display: none; }
+}
+@media (max-width: 480px) {
+  .meeting-faces { display: none; }
+  .meeting-actions { gap: 4px; }
+  .meeting-tab-btn { width: 36px; height: 36px; }
+}

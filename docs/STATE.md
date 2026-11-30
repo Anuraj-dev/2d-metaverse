@@ -2,7 +2,7 @@
 > **hyprverse**: a private student social world with spatial media, meeting rooms, stage, arcade, and board tables. · Last checkpoint: 2026-11-30
 
 ## 🚧 In progress / next
-- Branch `ccr-a7cc07b2-gwgstv`: meeting room + room-admin UX overhaul (pixel-paper meeting surface, admin controls docked in meetings, top-centre HUD stack, mock-mode meetings). Needs the real E2E job before merge. Log: `docs/sessions/2026-11-30.md`.
+- Branch `ccr-a7cc07b2-gwgstv`: meeting room + room-admin UX overhaul (pixel-paper meeting surface, admin controls docked in meetings, top-centre HUD stack, mock-mode meetings) + hands/reactions/speaker view via new `meeting-signal` relay (backend change — deploy backend before/with frontend). Needs the real E2E job before merge. Log: `docs/sessions/2026-11-30.md`.
 - PR #174 (`feat/restore-white-snake`) merged as `3701d473` from head `21e6dec`; no active work remains from this session.
 - Resume spec 27 tickets #165–#166 (`docs/specs/27-arcade-2.md`, parent #162). Parked: remaining PRD 25 frontier (#107, #117, #108, #118–#121, #124/#125, #127–#132).
 - Next concrete step: choose the next queued spec-27 ticket or a new user task.

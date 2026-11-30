@@ -18,6 +18,7 @@ import {
   joinSchema,
   knockSchema,
   meetingChatSchema,
+  meetingSignalSchema,
   moveSchema,
   seatSitSchema,
   socketAuthSchema,
@@ -56,6 +57,8 @@ const WHISPER_LIMIT = RATE_LIMITS.whisperLimit;
 const WHISPER_WINDOW_SECONDS = RATE_LIMITS.whisperWindowSeconds;
 const MEETING_CHAT_LIMIT = RATE_LIMITS.meetingChatLimit;
 const MEETING_CHAT_WINDOW_SECONDS = RATE_LIMITS.meetingChatWindowSeconds;
+const MEETING_SIGNAL_LIMIT = RATE_LIMITS.meetingSignalLimit;
+const MEETING_SIGNAL_WINDOW_SECONDS = RATE_LIMITS.meetingSignalWindowSeconds;
 // Validated in parse-config.ts (positive finite integers; defaults 4s / 10s).
 // Integration tests shrink them via env to exercise the timing paths quickly.
 const LEAVE_GRACE_MS = config.LEAVE_GRACE_MS;
@@ -591,6 +594,22 @@ export function createGameServer(httpServer: HttpServer) {
         return;
       }
       meetings.chat(currentRoomId, playerId, parsed.data.text);
+    }));
+
+    // In-meeting reactions + raised hands: same scoping as meeting chat (the
+    // manager gates on the live participant set and fans out per participant).
+    // Over-limit signals are dropped silently — they are ephemeral flourishes.
+    socket.on("meeting-signal", safeHandler("meeting-signal", async (payload) => {
+      const parsed = meetingSignalSchema.safeParse(payload);
+      const { playerId, currentRoomId } = socket.data;
+      if (!parsed.success || !playerId || !currentRoomId) return;
+      const limited = await checkRateLimit(
+        `meeting-signal:${playerId}`,
+        MEETING_SIGNAL_LIMIT,
+        MEETING_SIGNAL_WINDOW_SECONDS,
+      );
+      if (limited.exceeded) return;
+      meetings.signal(currentRoomId, playerId, parsed.data);
     }));
 
     socket.on("whisper", safeHandler("whisper", async (payload) => {

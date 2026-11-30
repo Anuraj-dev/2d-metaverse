@@ -42,6 +42,7 @@ import {
 } from "./game/connectionState";
 import { getOperationalReporter } from "./operationalReport";
 import { getAnalyticsEmitter } from "./analytics";
+import { speakingState } from "./media/speakingState";
 import { reconnectOutcome, reconnectEvent, worldLoadEvent, sessionStartEvent } from "./game/reliability";
 import "./App.css";
 
@@ -534,6 +535,27 @@ export default function App() {
       });
     };
   }, [entered]);
+
+  // Dev mock sandbox only: there is no LiveKit, so fake a conversation in the
+  // meeting (a remote participant "talks" for a few seconds at a time) so the
+  // speaking indicators and speaker view are visible with `npm run dev`.
+  const mockMeetingIds = meeting.status === "in-meeting" ? meeting.participants.map((p) => p.id).join(",") : "";
+  useEffect(() => {
+    if (!USE_MOCK || !mockMeetingIds) return;
+    const others = mockMeetingIds.split(",").filter((id) => id !== selfId);
+    if (others.length === 0) return;
+    let turn = 0;
+    const id = window.setInterval(() => {
+      turn += 1;
+      const talker = others[turn % others.length];
+      // Every third beat is a pause, so silence is visible too.
+      speakingState.setSpeakers("room", turn % 3 === 0 || !talker ? [] : [talker]);
+    }, 2200);
+    return () => {
+      window.clearInterval(id);
+      speakingState.clear("room");
+    };
+  }, [mockMeetingIds, selfId]);
 
   // PRD 25.19: drives the Motion tree's reduced-motion mode. Read before any
   // early return so hook order stays stable across the Landing/error branches.

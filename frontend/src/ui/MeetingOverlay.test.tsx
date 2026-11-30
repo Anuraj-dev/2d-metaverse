@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SERVER_EVENTS, type ChatCooldownPayload, type MeetingChatMessage } from "@metaverse/shared";
 import { bus } from "../game/eventBus";
+import { speakingState } from "../media/speakingState";
 
 vi.mock("./MeetingGrid", () => ({
   default: (props: { participants: { id: string }[] }) => (
@@ -13,6 +14,7 @@ vi.mock("./MeetingGrid", () => ({
 const net = vi.hoisted(() => ({
   on: vi.fn(() => () => {}) as unknown as Mock<(event: string, cb: (m: unknown) => void) => () => void>,
   meetingChat: vi.fn(),
+  meetingSignal: vi.fn(),
 }));
 vi.mock("../net/shared", () => ({ sharedNet: () => net }));
 
@@ -205,5 +207,81 @@ describe("MeetingOverlay", () => {
     sessionStorage.setItem("meeting-chat-open", "0");
     renderOverlay(true);
     expect(screen.queryByTestId("meeting-chat")).toBeNull();
+  });
+
+  describe("hands, reactions and who is talking", () => {
+    function deliverSignal(msg: unknown): void {
+      const call = net.on.mock.calls.find((c) => c[0] === SERVER_EVENTS.meetingSignal);
+      const handler = call?.[1] as ((m: unknown) => void) | undefined;
+      if (!handler) throw new Error("meeting-signal handler not registered");
+      act(() => handler(msg));
+    }
+    afterEach(() => {
+      speakingState.clear("room");
+      net.meetingSignal.mockClear();
+    });
+
+    it("raises and lowers your hand through the server, with H as a shortcut", () => {
+      renderOverlay(true);
+      fireEvent.click(screen.getByTestId("meeting-hand-toggle"));
+      expect(net.meetingSignal).toHaveBeenLastCalledWith({ kind: "hand", raised: true });
+      // The server echo is what flips the local state.
+      deliverSignal({ roomId: "1", id: "me", name: "raja", signal: { kind: "hand", raised: true } });
+      expect(screen.getByTestId("meeting-hand-toggle").getAttribute("aria-pressed")).toBe("true");
+      fireEvent.keyDown(window, { key: "h" });
+      expect(net.meetingSignal).toHaveBeenLastCalledWith({ kind: "hand", raised: false });
+    });
+
+    it("ignores shortcuts while typing in the chat", () => {
+      renderOverlay(true);
+      const input = screen.getByTestId("meeting-chat-input");
+      fireEvent.keyDown(input, { key: "h" });
+      expect(net.meetingSignal).not.toHaveBeenCalled();
+    });
+
+    it("queues other people's hands in raise order and announces them", () => {
+      renderOverlay(true);
+      let rang = 0;
+      const off = bus.on("meeting-hand-raised", () => (rang += 1));
+      deliverSignal({ roomId: "1", id: "p2", name: "bob", signal: { kind: "hand", raised: true } });
+      off();
+      expect(rang).toBe(1);
+      expect(screen.getByText("bob raised a hand")).toBeTruthy();
+      expect(screen.getByTestId("meeting-people-toggle").getAttribute("aria-label")).toBe("People, 1 hands raised");
+      fireEvent.click(screen.getByTestId("meeting-people-toggle"));
+      expect(screen.getByText("Raised hands (1)")).toBeTruthy();
+    });
+
+    it("sends a reaction from the tray and shows who reacted", () => {
+      renderOverlay(true);
+      fireEvent.click(screen.getByTestId("meeting-react-toggle"));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Love it" }));
+      expect(net.meetingSignal).toHaveBeenLastCalledWith({ kind: "reaction", reaction: "heart" });
+      expect(screen.queryByRole("menu", { name: "Reactions" })).toBeNull();
+      deliverSignal({ roomId: "1", id: "p2", name: "bob", signal: { kind: "reaction", reaction: "party" } });
+      expect(document.querySelector(".meeting-reaction-chip")?.textContent).toContain("bob");
+    });
+
+    it("names who is speaking in the top bar (you included)", () => {
+      renderOverlay(true);
+      expect(screen.getByTestId("meeting-speaking").textContent).toBe("In meeting");
+      act(() => speakingState.setSpeakers("room", ["p2"]));
+      expect(screen.getByTestId("meeting-speaking").textContent).toBe("bob is speaking");
+      act(() => speakingState.setSpeakers("room", ["p2", "me"]));
+      expect(screen.getByTestId("meeting-speaking").textContent).toBe("You and bob are speaking");
+      act(() => speakingState.setSpeakers("room", []));
+      expect(screen.getByTestId("meeting-speaking").textContent).toBe("In meeting");
+    });
+
+    it("toggles speaker view with the button and L, remembered for the session", () => {
+      renderOverlay(true);
+      const toggle = () => screen.getByTestId("meeting-layout-toggle");
+      expect(toggle().getAttribute("aria-label")).toBe("Switch to speaker view");
+      fireEvent.click(toggle());
+      expect(toggle().getAttribute("aria-label")).toBe("Switch to grid view");
+      expect(sessionStorage.getItem("meeting-layout")).toBe("speaker");
+      fireEvent.keyDown(window, { key: "l" });
+      expect(toggle().getAttribute("aria-label")).toBe("Switch to speaker view");
+    });
   });
 });

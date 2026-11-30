@@ -23,11 +23,10 @@ import {
   type TrackReferenceOrPlaceholder,
 } from "@livekit/components-react";
 import { Track, type Participant } from "livekit-client";
-import { MicOff, Monitor, Pin, PinOff, Star } from "lucide-react";
+import { Hand, MicOff, Monitor, Pin, PinOff, Star } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type { MeetingParticipant } from "@metaverse/shared";
 import { roomVideo } from "../media/livekit";
-import { speakingState } from "../media/speakingState";
 import { localModeration } from "../media/localModeration";
 import {
   TILE_ASPECT,
@@ -38,7 +37,10 @@ import {
   type Size,
 } from "../game/meetingLayout";
 import { avatarScaleFor, tileTint } from "../game/meetingRoster";
+import type { ReactionBurst } from "../game/meetingSignals";
 import PixelAvatar from "./PixelAvatar";
+import ReactionIcon from "./ReactionIcon";
+import { useSpeakingIds } from "./useSpeakingIds";
 
 /** A tile ready to render — plain data (connected path) or roster placeholder. */
 interface RenderTile {
@@ -51,25 +53,6 @@ interface RenderTile {
   trackRef?: TrackReferenceOrPlaceholder;
   /** True for the room admin's tile (star on the nameplate). */
   admin: boolean;
-}
-
-/**
- * Whether a participant is an active speaker, off the shared media seam (PRD 20).
- * A muted/blocked participant never reads as speaking for this viewer (PRD 25.13).
- */
-function useSpeaking(playerId: string): boolean {
-  return useSyncExternalStore(
-    (cb) => {
-      const offSpeaking = speakingState.subscribe(() => cb());
-      const offModeration = localModeration.subscribe(() => cb());
-      return () => {
-        offSpeaking();
-        offModeration();
-      };
-    },
-    () => speakingState.speaking.has(playerId) && !localModeration.isCommsSuppressed(playerId),
-    () => false,
-  );
 }
 
 /** Whether this viewer is hiding a participant's video (blocked; PRD 25.13). */
@@ -109,9 +92,41 @@ export interface MeetingGridProps {
   selfChar?: string | undefined;
   /** The room admin's player id, if known (star on their nameplate). */
   adminId?: string | null | undefined;
+  /** Raised hands: player id → 1-based queue position. */
+  hands?: ReadonlyMap<string, number> | undefined;
+  /** Newest live reaction per player id (floats up on their tile). */
+  bursts?: ReadonlyMap<string, ReactionBurst> | undefined;
+  /** Speaker view: the player the spotlight sits on (null/undefined = grid). */
+  speakerFocusId?: string | null | undefined;
 }
 
-export default function MeetingGrid({ participants, selfId, selfChar, adminId = null }: MeetingGridProps) {
+/** Per-tile decorations shared by both grid paths. */
+interface StageExtras {
+  speaking: ReadonlySet<string>;
+  hands: ReadonlyMap<string, number>;
+  bursts: ReadonlyMap<string, ReactionBurst>;
+  speakerKey: string | null;
+}
+
+const NO_HANDS: ReadonlyMap<string, number> = new Map();
+const NO_BURSTS: ReadonlyMap<string, ReactionBurst> = new Map();
+
+export default function MeetingGrid({
+  participants,
+  selfId,
+  selfChar,
+  adminId = null,
+  hands = NO_HANDS,
+  bursts = NO_BURSTS,
+  speakerFocusId = null,
+}: MeetingGridProps) {
+  const speaking = useSpeakingIds();
+  const extras: StageExtras = {
+    speaking,
+    hands,
+    bursts,
+    speakerKey: speakerFocusId ? `${speakerFocusId}:camera` : null,
+  };
   const room = useSyncExternalStore(
     roomVideo.onRoomChanged,
     () => roomVideo.lkRoom,
@@ -121,17 +136,23 @@ export default function MeetingGrid({ participants, selfId, selfChar, adminId = 
     <div className="meet-grid" data-testid="meeting-grid">
       {room ? (
         <RoomContext.Provider value={room}>
-          <ConnectedGrid participants={participants} selfId={selfId} selfChar={selfChar} adminId={adminId} />
+          <ConnectedGrid participants={participants} selfId={selfId} selfChar={selfChar} adminId={adminId} extras={extras} />
         </RoomContext.Provider>
       ) : (
-        <RosterGrid participants={participants} selfId={selfId} selfChar={selfChar} adminId={adminId} />
+        <RosterGrid participants={participants} selfId={selfId} selfChar={selfChar} adminId={adminId} extras={extras} />
       )}
     </div>
   );
 }
 
 /** LiveKit-connected path: camera + screen-share tracks drive the tiles. */
-function ConnectedGrid({ participants, selfId, selfChar, adminId }: MeetingGridProps) {
+function ConnectedGrid({
+  participants,
+  selfId,
+  selfChar,
+  adminId,
+  extras,
+}: MeetingGridProps & { extras: StageExtras }) {
   const tracks = useTracks(
     [
       { source: Track.Source.Camera, withPlaceholder: true },
@@ -158,11 +179,17 @@ function ConnectedGrid({ participants, selfId, selfChar, adminId }: MeetingGridP
       admin: id === adminId,
     };
   });
-  return <MeetingStage tiles={tiles} selfChar={selfChar} />;
+  return <MeetingStage tiles={tiles} selfChar={selfChar} extras={extras} />;
 }
 
 /** Media-less path: one camera-off tile per roster entry. */
-function RosterGrid({ participants, selfId, selfChar, adminId }: MeetingGridProps) {
+function RosterGrid({
+  participants,
+  selfId,
+  selfChar,
+  adminId,
+  extras,
+}: MeetingGridProps & { extras: StageExtras }) {
   const tiles: RenderTile[] = participants.map((p) => ({
     key: `${p.id}:camera`,
     participantId: p.id,
@@ -172,14 +199,22 @@ function RosterGrid({ participants, selfId, selfChar, adminId }: MeetingGridProp
     hasVideo: false,
     admin: p.id === adminId,
   }));
-  return <MeetingStage tiles={tiles} selfChar={selfChar} />;
+  return <MeetingStage tiles={tiles} selfChar={selfChar} extras={extras} />;
 }
 
 /**
  * Shared stage: assigns each tile a stable arrival order, resolves the
  * arrangement via the pure view-model, and renders focus/filmstrip or grid.
  */
-function MeetingStage({ tiles, selfChar }: { tiles: RenderTile[]; selfChar?: string | undefined }) {
+function MeetingStage({
+  tiles,
+  selfChar,
+  extras,
+}: {
+  tiles: RenderTile[];
+  selfChar?: string | undefined;
+  extras: StageExtras;
+}) {
   const [manualFocusKey, setManualFocusKey] = useState<string | null>(null);
   const byKey = new Map(tiles.map((t) => [t.key, t]));
 
@@ -196,7 +231,7 @@ function MeetingStage({ tiles, selfChar }: { tiles: RenderTile[]; selfChar?: str
     order: index,
   }));
 
-  const arrangement = arrangeMeeting({ tiles: layoutTiles, manualFocusKey });
+  const arrangement = arrangeMeeting({ tiles: layoutTiles, manualFocusKey, speakerKey: extras.speakerKey });
 
   const toggleFocus = (key: string) => setManualFocusKey((prev) => (prev === key ? null : key));
 
@@ -221,6 +256,10 @@ function MeetingStage({ tiles, selfChar }: { tiles: RenderTile[]; selfChar?: str
     const sizeProps = variant === "grid" && cellSize ? { style: cellSize } : {};
     const focused = variant === "focus";
     const pinned = focused && manualFocusKey === key;
+    const isCamera = t.source === "camera";
+    const speaking = isCamera && extras.speaking.has(t.participantId);
+    const hand = isCamera ? (extras.hands.get(t.participantId) ?? null) : null;
+    const burst = isCamera ? extras.bursts.get(t.participantId) : undefined;
     // Semantic button behaviour without an actual <button> (motion.div keeps the
     // layout animation): the tile is a toggle that pins/unpins the focus view.
     const label = focused
@@ -236,7 +275,7 @@ function MeetingStage({ tiles, selfChar }: { tiles: RenderTile[]; selfChar?: str
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.85 }}
         transition={{ duration: 0.2, ease: "easeOut" }}
-        className={`meet-tile meet-tile-${variant}`}
+        className={`meet-tile meet-tile-${variant}${speaking ? " is-speaking" : ""}${hand !== null ? " has-hand" : ""}`}
         {...sizeProps}
         role="button"
         tabIndex={0}
@@ -253,6 +292,7 @@ function MeetingStage({ tiles, selfChar }: { tiles: RenderTile[]; selfChar?: str
         data-player={t.participantId}
         data-source={t.source}
         data-focused={focused}
+        data-speaking={speaking}
       >
         <TileBody
           tile={t}
@@ -260,7 +300,20 @@ function MeetingStage({ tiles, selfChar }: { tiles: RenderTile[]; selfChar?: str
           screen={t.source === "screen"}
           scale={avatarScale(variant)}
           compact={variant === "filmstrip"}
+          speaking={speaking}
         />
+        {hand !== null && (
+          <span className="meet-hand" title={`Hand raised (${ordinal(hand)})`}>
+            <Hand size={variant === "filmstrip" ? 12 : 15} aria-hidden="true" />
+            <span>{hand}</span>
+            <span className="sr-only">hand raised, {ordinal(hand)} in line</span>
+          </span>
+        )}
+        {burst && (
+          <span key={burst.key} className="meet-burst" aria-hidden="true">
+            <ReactionIcon reaction={burst.reaction} size={variant === "filmstrip" ? 22 : 40} />
+          </span>
+        )}
         {variant !== "filmstrip" && (
           <span className={`meet-pin${pinned ? " is-pinned" : ""}`} aria-hidden="true">
             {pinned ? <PinOff size={14} /> : <Pin size={14} />}
@@ -317,20 +370,26 @@ function MicMutedBadge({ participant }: { participant: Participant }) {
  * otherwise the participant's in-game pixel sprite on their tinted backdrop;
  * always a nameplate (you / admin tags, mic-off badge) + speaking ring.
  */
+function ordinal(n: number): string {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${s}`;
+}
+
 function TileBody({
   tile,
   selfChar,
   screen,
   scale,
   compact,
+  speaking,
 }: {
   tile: RenderTile;
   selfChar?: string | undefined;
   screen: boolean;
   scale: number;
   compact: boolean;
+  speaking: boolean;
 }) {
-  const speaking = useSpeaking(tile.participantId);
   // A blocked participant's video is hidden — they fall back to the pixel avatar so
   // presence stays visible while their communication is suppressed (PRD 25.13).
   const videoHidden = useVideoHidden(tile.participantId);
@@ -365,6 +424,7 @@ function TileBody({
           {tile.name}
           {tile.self && !screen ? " (you)" : ""}
         </span>
+        {speaking && <span className="sr-only">, speaking</span>}
         {speaking && (
           <span className="meet-talk-bars" aria-hidden="true">
             <i />

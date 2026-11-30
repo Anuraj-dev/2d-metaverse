@@ -35,6 +35,12 @@ export interface MeetingLayoutInput {
   tiles: readonly MeetingTile[];
   /** Tile key the user manually focused, or null for automatic focus. */
   manualFocusKey: string | null;
+  /**
+   * Speaker view: the tile key the spotlight sits on (see
+   * `meetingSignals.nextSpotlight`). Lowest precedence — a pin or a screen
+   * share still wins. Omitted/null keeps the symmetric grid.
+   */
+  speakerKey?: string | null;
 }
 
 export interface GridDims {
@@ -70,7 +76,7 @@ function ordered(tiles: readonly MeetingTile[]): MeetingTile[] {
 /**
  * Resolve which tile should hold the focus slot, or null for a symmetric grid.
  * A present manual focus wins; otherwise the most-recent screen share; otherwise
- * none. A manual focus key that no longer exists is ignored (falls back).
+ * the speaker-view spotlight (when enabled); otherwise none. A manual focus key that no longer exists is ignored (falls back).
  */
 export function resolveFocusKey(input: MeetingLayoutInput): string | null {
   const { tiles, manualFocusKey } = input;
@@ -82,7 +88,11 @@ export function resolveFocusKey(input: MeetingLayoutInput): string | null {
     if (t.source !== "screen") continue;
     if (best === null || t.order > best.order) best = t;
   }
-  return best === null ? null : best.key;
+  if (best !== null) return best.key;
+  const speakerKey = input.speakerKey ?? null;
+  // A lone tile is a grid, not a spotlight of one.
+  if (speakerKey !== null && tiles.length > 1 && tiles.some((t) => t.key === speakerKey)) return speakerKey;
+  return null;
 }
 
 /**

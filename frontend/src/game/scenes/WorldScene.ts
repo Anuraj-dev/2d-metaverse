@@ -169,6 +169,8 @@ export default class WorldScene extends Phaser.Scene {
   // green foot glow under whichever of those players is currently on screen.
   private speakingIds = new Set<string>();
   private speakingGfx!: Phaser.GameObjects.Graphics;
+  /** Above-nameplate "talking" badges (drawn over labels, depth 10000). */
+  private speakingBadgeGfx!: Phaser.GameObjects.Graphics;
   // Fullscreen map open (PRD 20): movement keys are captured while it is up.
   private mapOpen = false;
   private boardSeats: BoardSeat[] = [];
@@ -292,6 +294,7 @@ export default class WorldScene extends Phaser.Scene {
     this.playerLabel = this.makeLabel("You");
     // Below sprites (which depth-sort by y) so a speaking ring reads as a floor glow.
     this.speakingGfx = this.add.graphics().setDepth(1);
+    this.speakingBadgeGfx = this.add.graphics().setDepth(10000);
 
     // Phaser enables the keyboard plugin by default (game config `input.keyboard`),
     // so it is present once the scene boots in a browser; guard rather than assert
@@ -1229,19 +1232,42 @@ export default class WorldScene extends Phaser.Scene {
     );
   }
 
-  /** Green foot glow under every active speaker currently on screen (PRD 20). The
-   *  pure `speakingRingIds` decides who; this only draws. */
+  /** Who is talking, readable at a glance (PRD 20): a pulsing green foot ring
+   *  under every active speaker on screen plus a small paper badge with bouncing
+   *  sound bars above their nameplate. The pure `speakingRingIds` decides who;
+   *  this only draws. */
   private drawSpeakingRings() {
     const present = new Set<string>([this.net.selfId, ...this.remotes.keys()]);
     const rings = speakingRingIds(this.speakingIds, present);
     this.speakingGfx.clear();
+    this.speakingBadgeGfx.clear();
     if (rings.size === 0) return;
-    this.speakingGfx.lineStyle(2.5, 0x7ee787, 0.95);
+    const t = this.time.now;
+    const pulse = 0.5 + 0.5 * Math.sin(t / 160);
     for (const id of rings) {
       const sprite =
         id === this.net.selfId ? this.player : this.remotes.get(id)?.sprite;
       if (!sprite) continue;
+      // Foot ring: a solid inner ring plus a soft pulsing outer one.
+      this.speakingGfx.lineStyle(3, 0x7ee787, 0.95);
       this.speakingGfx.strokeEllipse(sprite.x, sprite.y + 8, 34, 16);
+      this.speakingGfx.lineStyle(2, 0x7ee787, 0.25 + 0.4 * pulse);
+      this.speakingGfx.strokeEllipse(sprite.x, sprite.y + 8, 40 + 6 * pulse, 19 + 3 * pulse);
+      // Talking badge above the nameplate (labels sit at y - 20).
+      const bx = sprite.x;
+      const by = sprite.y - 41;
+      const g = this.speakingBadgeGfx;
+      g.fillStyle(0x4c2e1e, 1);
+      g.fillRoundedRect(bx - 11 + 1, by - 7 + 1, 22, 14, 3);
+      g.fillStyle(0xf3e6b2, 1);
+      g.lineStyle(1.5, 0x754525, 1);
+      g.fillRoundedRect(bx - 11, by - 7, 22, 14, 3);
+      g.strokeRoundedRect(bx - 11, by - 7, 22, 14, 3);
+      g.fillStyle(0x557f32, 1);
+      for (let i = 0; i < 3; i += 1) {
+        const h = 3 + 6 * (0.5 + 0.5 * Math.sin(t / 110 + i * 1.7));
+        g.fillRect(bx - 6 + i * 5, by + 4 - h, 3, h);
+      }
     }
   }
 

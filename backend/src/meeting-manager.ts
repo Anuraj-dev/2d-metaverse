@@ -10,7 +10,7 @@
  * Dispatches are serialized per room: each event awaits a fresh post-event
  * snapshot, so two racing sits cannot interleave their transitions.
  */
-import type { MeetingParticipant, ServerToClientEvents } from "@metaverse/shared";
+import type { MeetingParticipant, MeetingSignalPayload, ServerToClientEvents } from "@metaverse/shared";
 import {
   IDLE_MEETING,
   meetingTransition,
@@ -60,6 +60,11 @@ export interface MeetingManager {
    * state — a chat racing a queued stand/leave can never use a stale roster.
    */
   chat: (roomId: string, senderId: string, text: string) => void;
+  /**
+   * Relay a reaction / raised-hand signal. Same gate, queue and per-participant
+   * (block-filtered) fan-out as `chat`; stateless — nothing is stored.
+   */
+  signal: (roomId: string, senderId: string, signal: MeetingSignalPayload) => void;
   /** Await all in-flight dispatches (test synchronization only). */
   settle: () => Promise<void>;
   /**
@@ -167,35 +172,47 @@ export function createMeetingManager(deps: MeetingManagerDeps): MeetingManager {
     );
   };
 
-  const chat = (roomId: string, senderId: string, text: string): void => {
+  /**
+   * Fan one message out to a live meeting's participants (sender included).
+   * Rides the room's serialized queue so the gate always sees post-transition
+   * state — a line racing a queued stand/leave can never use a stale roster.
+   */
+  const relay = <E extends "meeting-chat" | "meeting-signal">(
+    roomId: string,
+    senderId: string,
+    event: E,
+    build: (name: string) => Parameters<ServerToClientEvents[E]>[0],
+  ): void => {
     const room = rooms.get(roomId);
     // No tracked room means no live meeting and no queued transition that
     // could still start one — drop the line without touching the queue.
     if (!room) return;
-    // State transitions are applied asynchronously on the room queue, so the
-    // gate must run AFTER any already-dispatched stand/leave/sit has applied:
-    // checking room.state synchronously here would fan out from a stale
-    // participant set (e.g. one last line landing after the sender left).
     enqueue(
       roomId,
       room,
       () => {
         const state = room.state;
         // Gate on the authoritative live participant set: only a seated
-        // participant of a running meeting may speak, and only participants
-        // receive the line.
+        // participant of a running meeting may send, and only participants
+        // receive it.
         if (state.phase !== "active" || !state.participants.includes(senderId)) return;
-        const message = { roomId, id: senderId, name: deps.resolveName(senderId), text };
+        const message = build(deps.resolveName(senderId));
         for (const participantId of state.participants) {
           // Withhold from a blocked pair (either direction) — the sender still
           // gets their own echo (canDeliver(x, x) is always true).
           if (deps.canDeliver && !deps.canDeliver(senderId, participantId)) continue;
-          deps.sendToPlayer(participantId, "meeting-chat", message);
+          deps.sendToPlayer(participantId, event, ...([message] as Parameters<ServerToClientEvents[E]>));
         }
       },
-      (error) => deps.log.error({ err: error, roomId, senderId }, "meeting chat relay failed"),
+      (error) => deps.log.error({ err: error, roomId, senderId, event }, "meeting relay failed"),
     );
   };
+
+  const chat = (roomId: string, senderId: string, text: string): void =>
+    relay(roomId, senderId, "meeting-chat", (name) => ({ roomId, id: senderId, name, text }));
+
+  const signal = (roomId: string, senderId: string, payload: MeetingSignalPayload): void =>
+    relay(roomId, senderId, "meeting-signal", (name) => ({ roomId, id: senderId, name, signal: payload }));
 
   const settle = async (): Promise<void> => {
     await Promise.all([...rooms.values()].map((room) => room.queue));
@@ -204,5 +221,5 @@ export function createMeetingManager(deps: MeetingManagerDeps): MeetingManager {
   const activeMeetingRooms = (): string[] =>
     [...rooms.entries()].filter(([, room]) => room.state.phase === "active").map(([roomId]) => roomId);
 
-  return { dispatch, chat, settle, activeMeetingRooms };
+  return { dispatch, chat, signal, settle, activeMeetingRooms };
 }
