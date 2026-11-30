@@ -18,11 +18,12 @@ interface Sent {
   payload: unknown;
 }
 
-function makeManager() {
+function makeManager(capacity = 5) {
   const sessions = new Map<string, string>();
   const admits: Array<{ playerId: string; asAdmin: boolean; sessionId: string | undefined }> = [];
   const toRoom: Sent[] = [];
   const toPlayer: Sent[] = [];
+  const toSpace: Sent[] = [];
   let clock = 0;
   let contextFails = false;
   let admitHook: ((playerId: string) => boolean) | undefined;
@@ -32,14 +33,14 @@ function makeManager() {
     now: () => clock,
     isCurrentSession: (playerId, sessionId) => sessions.get(playerId) === sessionId,
     getRoomContext: () =>
-      contextFails ? Promise.reject(new Error("db down")) : Promise.resolve({ capacity: 5, spaceId: "1" }),
+      contextFails ? Promise.reject(new Error("db down")) : Promise.resolve({ capacity, spaceId: "1" }),
     resolveName: (playerId) => playerId,
     admit: (_roomId, playerId, asAdmin, sessionId) => {
       admits.push({ playerId, asAdmin, sessionId });
       return Promise.resolve(admitHook ? admitHook(playerId) : true);
     },
     toRoom: (target, event, ...payload) => toRoom.push({ target, event, payload: payload[0] }),
-    toSpace: () => undefined,
+    toSpace: (target, event, ...payload) => toSpace.push({ target, event, payload: payload[0] }),
     toPlayer: (target, event, ...payload) => toPlayer.push({ target, event, payload: payload[0] }),
     persist: () => undefined,
     log: pino({ level: "silent" }),
@@ -56,6 +57,7 @@ function makeManager() {
     admits,
     toRoom,
     toPlayer,
+    toSpace,
     connect,
     knock,
     setClock: (ms: number) => {
@@ -142,6 +144,72 @@ describe("room-admin manager: knocks are bound to the knocking session", () => {
       event: "knock-pending",
       payload: { roomId: ROOM, knocks: [{ id: "c", name: "c" }] },
     });
+  });
+});
+
+describe("room-admin manager: admission bound to the knocking session through completion", () => {
+  it("returns the reclaim, and replies to nobody, when a reload lands mid-admission", async () => {
+    const h = makeManager();
+    await roomWithGuest(h);
+    h.connect("a", "a2");
+    h.manager.dispatch(ROOM, { type: "session-replaced", playerId: "a" });
+    await h.manager.settle();
+    // a2 walks back in on its reclaim, but a3 replaces it while the admission
+    // awaits; the admission rolls back.
+    h.knock("a");
+    h.onAdmit(() => {
+      h.connect("a", "a3");
+      return false;
+    });
+    const sentBefore = h.toPlayer.length;
+    const roomBefore = h.toRoom.length;
+    await h.manager.settle();
+    expect(h.toPlayer.slice(sentBefore)).toEqual([]);
+    // b stays admin throughout; a's rolled-back promotion is never announced.
+    const announced = h.toRoom.slice(roomBefore).filter((m) => m.event === "admin-changed");
+    expect(announced.map((m) => (m.payload as { admin: { id: string } | null }).admin?.id)).not.toContain("a");
+
+    // The live session still holds the reclaim and walks straight back in as admin.
+    h.onAdmit(() => true);
+    h.knock("a");
+    await h.manager.settle();
+    expect(h.admits.at(-1)).toEqual({ playerId: "a", asAdmin: true, sessionId: "a3" });
+    expect(h.toPlayer).toContainEqual({ target: "a", event: "knock-result", payload: { roomId: ROOM, result: "approved" } });
+  });
+
+  it("sends no approval when the session is replaced after the grant landed", async () => {
+    const h = makeManager();
+    h.connect("a", "a1");
+    h.connect("c", "c1");
+    h.knock("a");
+    h.knock("c");
+    await h.manager.settle();
+    h.onAdmit((playerId) => {
+      if (playerId === "c") h.connect("c", "c2");
+      return true;
+    });
+    h.manager.dispatch(ROOM, { type: "approve", by: "a", playerId: "c" });
+    await h.manager.settle();
+    expect(h.toPlayer.filter((m) => m.target === "c")).toEqual([]);
+  });
+});
+
+describe("room-admin manager: door state", () => {
+  it("broadcasts the door from the committed occupancy after an allow-all admission rolls back", async () => {
+    const h = makeManager(3);
+    await roomWithGuest(h); // a + b: two of three slots
+    h.connect("c", "c1");
+    h.connect("d", "d1");
+    h.knock("c");
+    h.knock("d");
+    await h.manager.settle();
+    // Allow-all admits c (filling the room) and turns d away; c's session is
+    // replaced while it is being admitted, so c is rolled back out.
+    h.onAdmit((playerId) => playerId !== "c");
+    h.manager.dispatch(ROOM, { type: "toggle-allow-all", by: "a", value: true });
+    await h.manager.settle();
+    const doors = h.toSpace.filter((m) => m.event === "room-open-state");
+    expect(doors.at(-1)?.payload).toEqual({ roomId: ROOM, allowAll: true, atCapacity: false });
   });
 });
 

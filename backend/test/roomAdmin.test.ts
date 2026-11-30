@@ -391,6 +391,45 @@ describe("session replaced (fresh login / reload) & reclaim", () => {
     const r = roomAdminTransition(room, replaced("a"), cap(5, 5_000));
     expect(r.state.returning).toEqual([{ playerId: "a", seniors: [], expiresAt: 5_000 + RECLAIM_MS }]);
   });
+
+  // A reclaim is consumed only by an admission that actually completes.
+  describe("admission-failed", () => {
+    const failed = (playerId: string, c: ReturnType<typeof claim> | null): RoomAdminEvent => ({
+      type: "admission-failed",
+      playerId,
+      claim: c,
+    });
+
+    it("takes a reclaiming admin back out and hands the reclaim back", () => {
+      const admitted = roomAdminTransition(state({ admin: "b", occupants: ["b"], returning: [claim("a")] }), knock("a"), cap(5));
+      expect(admitted.state.occupants).toEqual(["a", "b"]);
+      const r = roomAdminTransition(admitted.state, failed("a", claim("a")), cap(5));
+      expect(r.state).toEqual(state({ admin: "b", occupants: ["b"], returning: [claim("a")] }));
+      expect(r.effects).toEqual([
+        { type: "admin-changed", admin: "b", reason: "succession" },
+        { type: "reclaim-registered", playerId: "a", expiresAt: RECLAIM_MS },
+      ]);
+    });
+
+    it("takes a plain admission back out with nothing to restore", () => {
+      const room = state({ admin: "a", occupants: ["a", "c"] });
+      const r = roomAdminTransition(room, failed("c", null), cap(5));
+      expect(r.state).toEqual(state({ admin: "a", occupants: ["a"] }));
+      expect(r.effects).toEqual([]);
+    });
+
+    it("does not restore a reclaim that lapsed during the admission", () => {
+      const room = state({ admin: "a", occupants: ["a", "b"] });
+      const r = roomAdminTransition(room, failed("a", claim("a")), cap(5, RECLAIM_MS));
+      expect(r.state).toEqual(state({ admin: "b", occupants: ["b"] }));
+    });
+
+    it("does not restore a reclaim into a room that emptied", () => {
+      const room = state({ admin: "a", occupants: ["a"] });
+      const r = roomAdminTransition(room, failed("a", claim("a")), cap(5));
+      expect(r.state).toEqual(EMPTY_ROOM);
+    });
+  });
 });
 
 describe("allow-all toggle", () => {

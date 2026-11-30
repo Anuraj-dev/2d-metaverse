@@ -109,6 +109,12 @@ const activeSockets = new Map<string, GameSocket>();
 // a re-sit waits for the stand (and its LiveKit eviction) ahead of it, so a late
 // eviction can never kick the player's new media connection or undo the sit.
 const playerOps = createKeyedQueue();
+/**
+ * Client seat requests a player may have queued or running at once (one in
+ * flight plus a quick stand→sit behind it). Further requests are dropped while
+ * a stalled LiveKit call holds the chain; evictions are never counted or dropped.
+ */
+const MAX_PENDING_SEAT_REQUESTS = 3;
 
 /** Evict `identity` from a LiveKit room, ordered on the player's chain. */
 function evictMedia(playerId: string, roomName: string): Promise<void> {
@@ -331,6 +337,22 @@ export function createGameServer(httpServer: HttpServer) {
       // A fresh (unseated) entry cancels a pending meeting countdown; a seated
       // re-entry (reconnect within grace) must not.
       const existingSeat = await redis.get(`player-seat:${playerId}`);
+      // The session may have been replaced (reload) or expired during the
+      // awaits above, after its release already revoked room access. Undo what
+      // this admission wrote so the grant can never outlive the session it was
+      // for, and report failure: the manager then sends no reply (which would
+      // reach the replacement by player id) and returns the reclaim. The
+      // manager re-checks the session before replying, covering a replacement
+      // landing after this check.
+      if (activeSockets.get(playerId) !== socket) {
+        if (socket.data.currentRoomId === roomId) {
+          delete socket.data.currentRoomId;
+          delete socket.data.inRoomInterior;
+        }
+        await socket.leave(roomChannel(roomId));
+        await redis.del(`room-access:${playerId}:${roomId}`);
+        return false;
+      }
       if (!(existingSeat?.startsWith(`seat:${roomId}:`) ?? false)) {
         meetings.dispatch(roomId, { type: "enter", playerId });
       }
@@ -817,7 +839,11 @@ export function createGameServer(httpServer: HttpServer) {
       if (!parsed.success || !playerId || !spaceId) return;
       // Serialized with this player's other seat changes: a sit right after a
       // stand waits for that stand's meeting transition and media eviction.
-      await playerOps.run(playerId, async () => {
+      const work = playerOps.runBounded(playerId, MAX_PENDING_SEAT_REQUESTS, async () => {
+        // Queued work belongs to this socket only: once it is no longer the
+        // player's live session (grace expired, or a reload replaced it), the
+        // request must not act on a fresh session's grant.
+        if (activeSockets.get(playerId) !== socket) return;
         const room = await getRoom(parsed.data.roomId);
         if (!room || room.spaceId !== spaceId || !(await seatExists(room.id, parsed.data.seatId))) return;
 
@@ -844,6 +870,7 @@ export function createGameServer(httpServer: HttpServer) {
         const anchor = socket.data.moveAnchor ?? { x: SPAWN_X, y: SPAWN_Y };
         const tolerance = PROXIMITY_TOLERANCE_TILES * manifest.tile.size;
         if (!seat || !nearSeat(anchor, seat, manifest.tile.size, tolerance)) return denySeat("too-far");
+        if (activeSockets.get(playerId) !== socket) return;
 
         const result = await sitPlayer(playerId, room.id, parsed.data.seatId);
         if (!result.ok) {
@@ -860,6 +887,11 @@ export function createGameServer(httpServer: HttpServer) {
         io.to(spaceChannel(spaceId)).emit("seat-update", { roomId: room.id, seatId: parsed.data.seatId, playerId });
         meetings.dispatch(room.id, { type: "sit", playerId });
       });
+      if (!work) {
+        log.warn({ event: "seat_request_dropped", kind: "sit" }, "seat request backlog full");
+        return;
+      }
+      await work;
     }));
 
     socket.on("seat-stand", safeHandler("seat-stand", async () => {
@@ -867,7 +899,8 @@ export function createGameServer(httpServer: HttpServer) {
       if (!playerId || !spaceId) return;
       // Serialized per player (see seat-sit): the meeting stand is dispatched as
       // soon as the seat frees, and a following sit waits for the eviction.
-      await playerOps.run(playerId, async () => {
+      const work = playerOps.runBounded(playerId, MAX_PENDING_SEAT_REQUESTS, async () => {
+        if (activeSockets.get(playerId) !== socket) return; // see seat-sit
         const previous = await standPlayer(playerId);
         broadcastFreedSeat(io, spaceId, previous);
         if (previous) {
@@ -875,6 +908,11 @@ export function createGameServer(httpServer: HttpServer) {
           await removeMediaParticipant(`room:${previous.roomId}`, playerId);
         }
       });
+      if (!work) {
+        log.warn({ event: "seat_request_dropped", kind: "stand" }, "seat request backlog full");
+        return;
+      }
+      await work;
     }));
 
     socket.on("board-sit", safeHandler("board-sit", (payload) => {

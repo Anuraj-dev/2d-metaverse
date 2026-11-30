@@ -9,6 +9,7 @@ import { io, type Socket as ClientSocket } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createPlayer,
+  expectSilence,
   once,
   onceMatching,
   sleep,
@@ -168,5 +169,21 @@ describe("slow LiveKit eviction", () => {
     media.release();
     // ...and the re-sit lands after it, so a is a participant again.
     expect((await rejoined).participant.id).toBe(a.selfId);
+  });
+
+  it("never lets a queued sit from an expired session seat the player's fresh session", async () => {
+    const { userA, a, b } = await liveMeeting("mo3", "4");
+    media.hold(); // the stand's eviction stalls, so the re-sit queues behind it
+    a.socket.emit("seat-stand");
+    a.socket.emit("seat-sit", { roomId: "4", seatId: 0 });
+    await sleep(100);
+    a.socket.disconnect();
+    await sleep(LEAVE_GRACE_MS + 200); // grace expires: the old session is gone
+    // a signs back in and re-enters through the still-open door.
+    const fresh = await joinAs(userA.token);
+    await knockInto(fresh.socket, "4");
+    const sat = expectSilence(b.socket, "seat-update", 500, (p: { playerId: string | null }) => p.playerId === a.selfId);
+    media.release(); // the stale sit now gets its turn
+    await sat;
   });
 });

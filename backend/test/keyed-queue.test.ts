@@ -53,4 +53,21 @@ describe("createKeyedQueue", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(queue.size()).toBe(0);
   });
+
+  it("drops bounded tasks past the limit without ever refusing unbounded work", async () => {
+    const queue = createKeyedQueue();
+    const gate = deferred();
+    const log: string[] = [];
+    const stalled = queue.run("p", () => gate.promise); // e.g. a slow eviction
+    const first = queue.runBounded("p", 2, () => Promise.resolve(log.push("first")));
+    const second = queue.runBounded("p", 2, () => Promise.resolve(log.push("second")));
+    expect(queue.runBounded("p", 2, () => Promise.resolve(log.push("third")))).toBeNull();
+    expect(queue.runBounded("q", 2, () => Promise.resolve(log.push("other key")))).not.toBeNull();
+    const cleanup = queue.run("p", () => Promise.resolve(log.push("cleanup")));
+    gate.resolve();
+    await Promise.all([stalled, first, second, cleanup]);
+    expect(log).toEqual(["other key", "first", "second", "cleanup"]);
+    // Capacity comes back once the backlog drains.
+    await expect(queue.runBounded("p", 2, () => Promise.resolve("again"))).resolves.toBe("again");
+  });
 });

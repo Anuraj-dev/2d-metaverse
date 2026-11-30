@@ -161,6 +161,7 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
   ): Promise<void> => {
     // Only `reclaim-expired` runs without a context, and it changes no occupancy.
     const capacity = ctx?.capacity ?? Number.POSITIVE_INFINITY;
+    const before = room.state;
     const { state, effects } = roomAdminTransition(room.state, event, { capacity, now: now(), reclaimMs: deps.reclaimMs });
     room.state = state;
 
@@ -172,32 +173,43 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
           const knockSession = room.knockSessions.get(effect.playerId);
           room.knockSessions.delete(effect.playerId);
           if (!(await deps.admit(roomId, effect.playerId, effect.asAdmin, knockSession))) {
-            // The session was replaced mid-admission: nothing was granted, so
-            // take the player straight back out rather than leave a phantom.
-            await step(roomId, room, { type: "leave", playerId: effect.playerId }, ctx);
+            // The session was replaced before or during admission: nothing is
+            // granted (admit rolled it back), so take the player straight back
+            // out rather than leave a phantom — and hand back any reclaim this
+            // admission used, since only a successful admission consumes it.
+            const claim = before.returning.find((r) => r.playerId === effect.playerId) ?? null;
+            await step(roomId, room, { type: "admission-failed", playerId: effect.playerId, claim }, ctx);
             break;
           }
+          // Replies go by player id, so never send one once the knocking
+          // session is gone: it would reach the replacement, which has no
+          // access. (The replacement's release revokes this grant and steps the
+          // player out with a reclaim through its own queued dispatch.)
+          if (knockSession !== undefined && !deps.isCurrentSession(effect.playerId, knockSession)) break;
           deps.toPlayer(effect.playerId, "knock-result", { roomId, result: "approved" });
           // The room-scoped admin-changed / room-open-state broadcasts fired
           // before this player joined the channel, so seed their HUD directly
           // with the room's current admin + door state (non-admins only — the
-          // fresh admin receives the admin-changed broadcast below).
-          if (!effect.asAdmin && state.admin !== null) {
+          // fresh admin receives the admin-changed broadcast below). Read from
+          // the committed state: an earlier admission in the same batch may
+          // have been rolled back since this transition was computed.
+          const current = room.state;
+          if (!effect.asAdmin && current.admin !== null) {
             deps.toPlayer(effect.playerId, "admin-changed", {
               roomId,
-              admin: named(state.admin),
+              admin: named(current.admin),
               reason: "initial",
             });
           }
           deps.toPlayer(effect.playerId, "room-open-state", {
             roomId,
-            allowAll: state.allowAll,
-            atCapacity: state.occupants.length >= capacity,
+            allowAll: current.allowAll,
+            atCapacity: current.occupants.length >= capacity,
           });
           // Knocks queued before this player joined the channel (e.g. while a
           // reloading admin was away) — seed the list so they can be answered.
-          if (state.knocks.length > 0) {
-            deps.toPlayer(effect.playerId, "knock-pending", { roomId, knocks: state.knocks.map(named) });
+          if (current.knocks.length > 0) {
+            deps.toPlayer(effect.playerId, "knock-pending", { roomId, knocks: current.knocks.map(named) });
           }
           break;
         }
@@ -218,6 +230,9 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
           clearTimer(room.reclaimTimers, effect.playerId);
           break;
         case "admin-changed":
+          // A rolled-back admission (nested step) may already have superseded
+          // this transition's admin; never announce a stale one.
+          if (effect.admin !== room.state.admin) break;
           deps.toRoom(roomId, "admin-changed", {
             roomId,
             admin: effect.admin ? named(effect.admin) : null,
@@ -244,10 +259,13 @@ export function createRoomAdminManager(deps: RoomAdminManagerDeps): RoomAdminMan
           break;
         case "room-open-state":
           if (!ctx) break;
+          // Door state from the final committed occupancy, not the effect's
+          // snapshot: a rollback during this transition's admissions may have
+          // freed a slot after the effect was computed.
           deps.toSpace(ctx.spaceId, "room-open-state", {
             roomId,
-            allowAll: effect.allowAll,
-            atCapacity: effect.atCapacity,
+            allowAll: room.state.allowAll,
+            atCapacity: room.state.occupants.length >= capacity,
           });
           break;
         case "capacity-alert":

@@ -88,6 +88,13 @@ export type RoomAdminEvent =
   | { type: "session-replaced"; playerId: string }
   /** A reclaim's window elapsed without the member walking back in. */
   | { type: "reclaim-expired"; playerId: string }
+  /**
+   * An admission's side effects failed (the knocking session was replaced
+   * mid-way): take the player back out, and hand back the reclaim the admission
+   * would have used (`claim`, as it stood before), so only a successful
+   * admission consumes it.
+   */
+  | { type: "admission-failed"; playerId: string; claim: ReturningMember | null }
   | { type: "toggle-allow-all"; by: string; value: boolean };
 
 export type RoomAdminEffect =
@@ -324,6 +331,22 @@ function reduce(state: RoomAdminState, event: RoomAdminEvent, config: RoomAdminC
       return {
         state: { ...result.state, returning: [...result.state.returning, { playerId: p, seniors, expiresAt }] },
         effects: [...result.effects, { type: "reclaim-registered", playerId: p, expiresAt }],
+      };
+    }
+
+    case "admission-failed": {
+      const p = event.playerId;
+      const removed = isOccupant(p) ? removeOccupant(state, p) : stay(state);
+      const { claim } = event;
+      const restorable =
+        claim !== null &&
+        claim.expiresAt > config.now &&
+        removed.state.occupants.length > 0 && // an emptied room admits its first knocker anyway
+        !removed.state.returning.some((r) => r.playerId === p);
+      if (!restorable) return removed;
+      return {
+        state: { ...removed.state, returning: [...removed.state.returning, claim] },
+        effects: [...removed.effects, { type: "reclaim-registered", playerId: p, expiresAt: claim.expiresAt }],
       };
     }
 

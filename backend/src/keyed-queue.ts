@@ -6,10 +6,19 @@
  *
  * Used to serialize a player's seat changes with the meeting transitions and
  * media evictions they imply, so a quick re-sit can never be overtaken by the
- * tail of the stand before it.
+ * tail of the stand before it. Client-driven work goes through `runBounded`,
+ * which refuses a task once `limit` of them are already queued or running for
+ * the key, so a stalled task cannot accumulate an unbounded backlog behind it;
+ * internal work (cleanup, evictions) uses `run` and is never refused.
  */
 export interface KeyedQueue {
   run: <T>(key: string, task: () => Promise<T>) => Promise<T>;
+  /**
+   * Like `run`, but returns null (the task is dropped) while `limit` bounded
+   * tasks are already queued or running for the key. Unbounded `run` tasks do
+   * not count toward the limit.
+   */
+  runBounded: <T>(key: string, limit: number, task: () => Promise<T>) => Promise<T> | null;
   /** Keys with queued or running work (test/introspection only). */
   size: () => number;
 }
@@ -31,5 +40,20 @@ export function createKeyedQueue(): KeyedQueue {
     return result;
   };
 
-  return { run, size: () => tails.size };
+  const bounded = new Map<string, number>();
+  const runBounded = <T>(key: string, limit: number, task: () => Promise<T>): Promise<T> | null => {
+    const count = bounded.get(key) ?? 0;
+    if (count >= limit) return null;
+    bounded.set(key, count + 1);
+    const result = run(key, task);
+    const release = (): void => {
+      const left = (bounded.get(key) ?? 1) - 1;
+      if (left <= 0) bounded.delete(key);
+      else bounded.set(key, left);
+    };
+    void result.then(release, release);
+    return result;
+  };
+
+  return { run, runBounded, size: () => tails.size };
 }
