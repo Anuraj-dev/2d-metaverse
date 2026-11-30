@@ -146,6 +146,7 @@ into the modules).
 | `game/audioZones.ts` | room rects → audio zones; (my zone, their zone, distance) → volume |
 | `game/interactables.ts` | Tiled objects → interactable defs + hit test |
 | `game/meetingUi.ts` | server meeting-lifecycle events → client meeting state + portal-in/out actions |
+| `game/labelLayout.ts` | stacks overlapping world nameplates (front-most keeps its spot) |
 | `game/tabAttention.ts` | hidden-tab alert backlog → tab title (most urgent first) + which kinds notify |
 | `game/meetingReadiness.ts` | who a seated room is waiting for (explains the server's all-seated rule) |
 | `game/portalReveal.ts` | portal geometry/timing: cover radius, origin clamp, charge/open/close durations, sparks |

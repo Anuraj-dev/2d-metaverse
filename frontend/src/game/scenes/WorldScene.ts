@@ -39,6 +39,7 @@ import { positionsEmitDue, moveSendDue } from "../throttle";
 import { tintForHour } from "../dayNight";
 import { CANVAS_FONT_FAMILY } from "../uiFont";
 import { DOOR_PLATE_COLORS, doorPlateAnchor, doorPlateView } from "../doorPlate";
+import { layoutLabels, type LabelBox } from "../labelLayout";
 import { terrainFromTiledMap, type TiledMapLike } from "../../ui/minimapTerrain";
 import { ListenerScope } from "../listenerScope";
 import { isReducedMotion } from "../../ui/reducedMotionBridge";
@@ -1317,10 +1318,21 @@ export default class WorldScene extends Phaser.Scene {
     });
   }
 
+  /** Nameplates above heads; overlapping ones (players standing close) are
+   *  stacked by the pure `layoutLabels` so every name stays readable. */
   private updateLabels() {
-    this.playerLabel.setPosition(this.player.x, this.player.y - 20).setDepth(9999);
-    this.remotes.forEach((r) =>
-      r.label.setPosition(r.sprite.x, r.sprite.y - 20).setDepth(9999)
+    const boxes: LabelBox[] = [
+      { id: this.net.selfId || "self", x: this.player.x, y: this.player.y - 20, width: this.playerLabel.width },
+    ];
+    this.remotes.forEach((r, id) => {
+      if (r.label.visible) boxes.push({ id, x: r.sprite.x, y: r.sprite.y - 20, width: r.label.width });
+    });
+    const lift = boxes.length > 1 ? layoutLabels(boxes) : null;
+    this.playerLabel
+      .setPosition(this.player.x, this.player.y - 20 + (lift?.get(this.net.selfId || "self") ?? 0))
+      .setDepth(9999);
+    this.remotes.forEach((r, id) =>
+      r.label.setPosition(r.sprite.x, r.sprite.y - 20 + (lift?.get(id) ?? 0)).setDepth(9999)
     );
   }
 
@@ -1347,7 +1359,9 @@ export default class WorldScene extends Phaser.Scene {
       this.speakingGfx.strokeEllipse(sprite.x, sprite.y + 8, 40 + 6 * pulse, 19 + 3 * pulse);
       // Talking badge above the nameplate (labels sit at y - 20).
       const bx = sprite.x;
-      const by = sprite.y - 41;
+      // Sit on top of the nameplate wherever the label layout placed it.
+      const label = id === this.net.selfId ? this.playerLabel : this.remotes.get(id)?.label;
+      const by = (label?.y ?? sprite.y - 20) - 21;
       const g = this.speakingBadgeGfx;
       g.fillStyle(0x4c2e1e, 1);
       g.fillRoundedRect(bx - 11 + 1, by - 7 + 1, 22, 14, 3);

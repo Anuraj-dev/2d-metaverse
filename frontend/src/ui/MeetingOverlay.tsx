@@ -618,7 +618,12 @@ export default function MeetingOverlay({
                 <DoorOpen size={18} />
               </span>
               <span className="meeting-where-text">
-                <span className="meeting-title">{title}</span>
+                <span className="meeting-title" title={title}>
+                  <span className="meeting-title-full">{title}</span>
+                  <span className="meeting-title-short" aria-hidden="true">
+                    {roomId ? `Room ${roomId}` : "Meeting"}
+                  </span>
+                </span>
                 <span className={`meeting-sub${speakingLine ? " is-speaking" : ""}`}>
                   {speakingLine ? (
                     <span className="meeting-talk-bars" aria-hidden="true">

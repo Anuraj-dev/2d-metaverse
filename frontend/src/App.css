@@ -1025,8 +1025,11 @@ html, body, #root {
   text-transform: none;
 }
 
+/* The transcript sizes to its content (bottom-anchored card grows upward) so an
+   empty or quiet chat doesn't cover a third of the world; it caps and scrolls. */
 .mc-list {
-  height: 180px;
+  min-height: 52px;
+  max-height: 180px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--hud-border) var(--hud-paper-deep);
@@ -1049,7 +1052,7 @@ html, body, #root {
   border-radius: 0;
 }
 .mc-list::-webkit-scrollbar-thumb:hover { background: var(--hud-shadow); }
-.mc-chat:has(.mc-command-tray) .mc-list { height: 150px; }
+.mc-chat:has(.mc-command-tray) .mc-list { max-height: 150px; }
 .mc-line { word-break: break-word; }
 /* Report affordance (PRD 25.12): faint until the line is hovered/focused. */
 .mc-report-btn {
@@ -3421,3 +3424,10 @@ html, body, #root {
 }
 .device-check button.primary { background: var(--hud-active); color: #fff8df; }
 .device-check-note { margin: 10px 0 0; font-size: 12px; color: var(--hud-muted); }
+
+/* Phones: the short room name fits where the full hostel name gets cut off. */
+.meeting-title-short { display: none; }
+@media (max-width: 720px) {
+  .meeting-title-full { display: none; }
+  .meeting-title-short { display: inline; }
+}
