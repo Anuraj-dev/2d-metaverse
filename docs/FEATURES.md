@@ -188,25 +188,33 @@ failure teardown, from PR #148 review) is still tracked as an open item — see 
 
 ## 9. Arcade cabinets
 
-**What it is:** Single-player mini-games playable at map-placed arcade cabinets: **Snake** and **Flappy**
-(a third game, **2048, has been retired** and is no longer offered).
+**What it is:** Seven single-player cabinets in the south **Game Arcade** hall: **Snake**, **Flappy**,
+**Brick Blitz** (breakout with combos, explosive bricks and power-up capsules), **Star Sentry** (vertical
+shoot-'em-up: endless waves, a boss every fifth wave, weapon power-ups, NOVA bombs, kill-chain multiplier),
+**Sky Stack** (one-button tower stacking with PERFECT combos), and **Tic-Tac-Toe** / **Connect Four vs CPU**
+(a three-heart gauntlet against a CPU that climbs ROOKIE → PRO → MASTER). Retired: 2048, Stellar Forge
+(merge-drop).
 
-**How to use it:** Walk up to a cabinet and interact; a lazy-loaded overlay (`ArcadeOverlay`) opens over the
-game world (which sleeps underneath, same pattern as meetings). Escape closes it instantly. Score is
-submitted when the run ends, and a high-score list is shown.
+**How to use it:** Walk up to a cabinet (the red-tile strip in front of the north wall) and press **E**. The
+cabinet overlay opens on an attract screen (title, how to play, controls) — **Enter / Space / click** to
+start, **Esc** to leave. During play Esc pauses (Resume / Restart / Quit); **M** mutes, **F** fullscreen.
+Controls per game are shown on the control deck under the screen. Score is submitted when the run ends and
+the HIGH SCORES board updates.
 
 **Status & caveats:** Live. Game rules are pure, deterministic modules in `frontend/src/game/arcade/`
-(`snake.ts`, `flappy.ts`, plus a shared seeded PRNG) — no `Math.random`, everything replayable from a seed.
-High scores are a REST resource (`arcade*Schema` in `shared/src`, canonical game-id list `ARCADE_GAMES`),
-best-per-user in Postgres, rate-limited. **Documented trust caveat: scores are client-reported and trusted
-at this level** — there is no server-side replay/validation of arcade play in this phase.
+(seeded PRNG, no `Math.random`, replayable from a seed); the vs-CPU opponents search the shared board rules
+in the browser. One registry (`frontend/src/ui/arcade/registry.ts`) declares every cabinet; each game is its
+own lazy chunk. High scores are a REST resource (`arcade*Schema` in `shared/src`, canonical game-id list
+`ARCADE_GAMES`), best-per-user in Postgres, rate-limited — the only server load the arcade adds. **Documented
+trust caveat: scores are client-reported and trusted at this level** — there is no server-side
+replay/validation of arcade play in this phase.
 
 ---
 
 ## 10. Board-game tables
 
-**What it is:** Two-player, **server-authoritative** turn-based games at public plaza tables:
-**tic-tac-toe** and **Connect-4**. Distinct subsystem from arcade cabinets — not client-trusted, not REST.
+**What it is:** Two-player, **server-authoritative** turn-based games at four public tables in the Game
+Arcade hall (two **tic-tac-toe**, two **Connect-4**). Distinct subsystem from arcade cabinets — not client-trusted, not REST.
 
 **How to use it:** Sit at a board table seat (no room-entry gating, these are public plaza seats); when both
 seats are filled, both players get an offer to start, and accepting begins the match. A floating panel

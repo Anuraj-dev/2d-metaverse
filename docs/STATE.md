@@ -1,7 +1,8 @@
 # 2D Metaverse — State
-> **hyprverse**: a private student social world with spatial media, meeting rooms, stage, arcade, and board tables. · Last checkpoint: 2026-11-30
+> **hyprverse**: a private student social world with spatial media, meeting rooms, stage, arcade, and board tables. · Last checkpoint: 2026-12-01
 
 ## 🚧 In progress / next
+- Branch `claude/tender-ramanujan-r1quh1` (pushed, no PR yet — Raja opens it): **Arcade 3.0** — real-cabinet overlay (marquee, CRT, attract/PRESS START, control deck, HIGH SCORES), modular registry + canvas kit, new games Brick Blitz / Star Sentry / Sky Stack, Tic-Tac-Toe + Connect Four vs CPU (gauntlet), Stellar Forge retired, hall rebuilt (7 cabinets, claw corner, 4 board tables: new `ttt-2`/`c4-2`). **Backend + frontend must deploy together** (new score ids + geometry manifest + board table ids). Log: `docs/sessions/2026-12-01.md`.
 - Branch `ccr-a7cc07b2-gwgstv`: meeting room + room-admin UX overhaul (pixel-paper meeting surface, admin controls docked in meetings, top-centre HUD stack, mock-mode meetings) + hands/reactions/speaker view via new `meeting-signal` relay (backend change — deploy backend before/with frontend). Also: portal transition rebuilt (charge → open → close), large-room meeting trigger fix (interior occupancy + `zone-change`), live door plates. Needs the real E2E job before merge (not runnable locally this session). Log: `docs/sessions/2026-11-30.md`.
 - PR #174 (`feat/restore-white-snake`) merged as `3701d473` from head `21e6dec`; no active work remains from this session.
 - Resume spec 27 tickets #165–#166 (`docs/specs/27-arcade-2.md`, parent #162). Parked: remaining PRD 25 frontier (#107, #117, #108, #118–#121, #124/#125, #127–#132).
@@ -21,7 +22,7 @@
 - Wire contracts and shared rules -> `shared/src/`
 - Backend API, sockets, moderation, authority FSMs -> `backend/src/`
 - Frontend React/Phaser/media/UI -> `frontend/src/`
-- Arcade reducers -> `frontend/src/game/arcade/`; overlay/renderers -> `frontend/src/ui/arcade/`
+- Arcade reducers -> `frontend/src/game/arcade/`; cabinet registry -> `frontend/src/ui/arcade/registry.ts`; overlay -> `ui/arcade/ArcadeOverlay.tsx` + `ui/arcade/cabinet/`; canvas kit -> `ui/arcade/kit/`; new renderers -> `ui/arcade/games/`
 - Board rules -> `shared/src/games/`; match lifecycle -> `backend/src/boardMatch.ts` + `board-manager.ts`; client sound -> `frontend/src/game/boardSound.ts`; HUD -> `frontend/src/ui/board/*` + `BoardTablePanel.tsx`
 - Generated campus + geometry -> `frontend/scripts/gen_campus.py`; per-district art -> `frontend/scripts/campus_decor/<district>.py`
 - Deploy and production operations -> `.github/workflows/`, `deploy/`
@@ -45,7 +46,9 @@
 - `WorldScene` draws a fallback room table only when no authored solid occupies the seat centroid; preserve that guard.
 - Generated campus artifacts must come from `cd frontend && python3 scripts/gen_campus.py`, never hand edits.
 - LimeZu art is non-commercial-license only; buy the paid pack before monetisation.
-- BootScene furniture key regex in `maps.test.ts` must allow hyphens (`arcade_merge-drop`).
+- BootScene furniture key regex in `maps.test.ts` must allow hyphens (`arcade_brick-blitz`).
+- Arcade hall cabinets come from the `ARCADE_CABINETS` list in `gen_campus.py`; the e2e arcade route expects Flappy at anchor (76,96) and rows 98-99 free of solids.
+- Local E2E (2026-12-01, native backend, no LiveKit): `hud.spec` "fullscreen map closes on Esc" fails identically on the pre-change commit `83114e6` in this sandbox (pre-existing / environment), and stage-broadcast needs LiveKit. Docker Hub pulls were rate-limited (429).
 - Board `board-update` is space-scoped — always gate SFX on seated/nearby interest (`boardSound` + App refs).
 - Codex cloud review limits are normally exhausted; PR #174 was merged after its final pushed head passed the required CI checks.
 - Production backend currently reports SHA `09f39f0`; its `snake-v2` acceptance was staged before the #174 frontend switch merged.

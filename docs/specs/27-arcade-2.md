@@ -3,6 +3,9 @@
 **Canonical spec:** GitHub issue [#162](https://github.com/Anuraj-dev/2d-metaverse/issues/162)
 (published via /to-spec, 2026-07-25). This file is the repo-convention pointer + decision record.
 
+> **2026-12-01 — superseded in part by Arcade 3.0:** Stellar Forge (merge-drop, ticket #164) was retired at
+> Raja's request; see `docs/decisions.md` (2026-12-01) and `frontend/README.md` → _Arcade cabinets_.
+
 ## One-line
 
 Rebuild the arcade into the most polished, replayable corner of the campus: juice everything,

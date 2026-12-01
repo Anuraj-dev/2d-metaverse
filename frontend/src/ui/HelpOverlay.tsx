@@ -10,7 +10,7 @@ const CONTROLS: [string, string][] = [
   ["Fullscreen map", "M (Esc to close)"],
   ["Chat", "Enter or T, / for a command"],
   ["Find someone", "Open Around (top-right), click a name"],
-  ["Arcade games", "Arrow keys / WASD, Space to flap"],
+  ["Arcade games", "Enter to start; stick = arrows / WASD, A = Space, B = X"],
   ["In a meeting", "H hand, R react, L speaker view, C chat, P people"],
   ["Close overlay", "Escape"],
   ["Help", "Press ?"],

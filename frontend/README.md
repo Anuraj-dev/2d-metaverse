@@ -655,148 +655,136 @@ wakes the scene, resets the camera, and restores everything. A socket blip
 during a meeting reconnects within the seat-grace window and the client stays
 in the meeting — a blip never ejects you to the world.
 
-### Arcade cabinets (mini-games, PRD 11 / PRD 16)
+### Arcade cabinets (mini-games, PRD 11 / PRD 16 / Arcade 3.0)
 
-Solid arcade cabinets line the north wall of a dedicated **Arcade Hall** in the
-south campus (authored in `gen_campus.py`, far from the auditorium, reached by
-walking south from spawn down the x=79-80 stone artery). The hall is a **public
+Seven solid upright cabinets line the north wall of a dedicated **Arcade Hall**
+in the south campus (interior cols 68-104 × rows 95-111, authored in
+`gen_campus.py`, reached by walking south from spawn down the x=79-80 stone
+artery): **Sky Stack, Snake, Flappy** west of the doorway, **Brick Blitz, Star
+Sentry, Tic-Tac-Toe vs CPU, Connect Four vs CPU** east of it. The hall also holds
+a claw-machine prize corner with a neon sign, a snack point, and two blocks of
+two-player board tables (see *Board-game tables*). The hall is a **public
 walk-in building** — walls + a wide open doorway, authored like the HQ shell with
 **no `roomBounds`, no `doorZone`, no seats**. That is deliberate: the frontend's
 locked-room rollback (`WorldScene.keepLockedRoomsClosed`) bounces the player out
 of any `roomBounds` rect they have not been admitted to, so a roomBounds here
 would make the hall *unenterable* (it has no knock/access path). The trade-off is
-no private audio zone — voices carry through the doorway, exactly as they did for
-the old open-plaza cabinets. No seats also means it can never arm the all-seated
-meeting trigger. Walking next to a cabinet shows the usual interact hint; pressing
+no private audio zone — voices carry through the doorway. No seats also means it
+can never arm the all-seated meeting trigger. Walking up to a cabinet (the red
+tile runner on rows 98-99 is the play strip) shows the interact hint; pressing
 **E** opens the overlay hosting the game.
+
+**The overlay is a cabinet.** A lit marquee (game title in the self-hosted
+*Press Start 2P* pixel face, chasing bulbs, neon flicker) sits on top; the game
+runs inside a CRT screen in a black bezel (CSS scanlines, RGB fringe, curvature
+vignette and glass glare layered over the canvas); a control deck below shows a
+stick, A/B buttons and the per-game key legend; a **HIGH SCORES** board (1ST /
+2ND / 3RD…, attract-table colours) sits beside it. Each cabinet is themed by
+three CSS custom properties set from the registry (`--cab-primary`,
+`--cab-secondary`, `--cab-deep`). Every run starts on an **attract screen**
+(title, tagline, how-to-play, blinking PRESS START): **Enter / Space / click**
+starts (and drops a coin — `arcade-coin`), **Escape** leaves. The game is mounted
+but halted underneath, so its first frame shows through.
 
 The overlay is a **full-bleed CSS surface** that covers the viewport and
 **never** takes browser fullscreen on its own (browser fullscreen swallows the
 first Escape to leave itself). True fullscreen is an **explicit opt-in** via the
-header toggle or **F**. The game canvas scales to fill the stage crisply
-(`object-fit: contain` + `image-rendering: pixelated`). The world scene
-**sleeps** underneath (the same pattern meetings use). **Escape is a pause, not
-a quit**: it raises the pause menu (Resume / Restart / Quit); the header Quit
-button opens the same menu with Quit pre-selected. The overlay also auto-pauses
-when the tab loses visibility or the window loses focus, and it takes keyboard
-focus robustly on open (blurring any lingering input — e.g. the chat field — so
-its focus can't swallow the game's keys via the scene's `isTyping` guard).
+header toggle or **F**. The world scene **sleeps** underneath (the same pattern
+meetings use). **Escape is a pause, not a quit** once a run is live: it raises
+the pause menu (Resume / Restart / Quit); the header Quit button opens the same
+menu with Quit pre-selected (on the attract or game-over card it closes
+directly — nothing to lose). The overlay also auto-pauses when the tab loses
+visibility or the window loses focus, and it takes keyboard focus robustly on
+open (blurring any lingering input — e.g. the chat field — so its focus can't
+swallow the game's keys via the scene's `isTyping` guard).
 
 **Per-arcade sound control:** the overlay header carries a mute toggle + volume
 slider bound to a dedicated **`arcade` mixer channel** (`arcadeVolume` /
 `muteArcade` in `ui/settings.ts`). Kept in the (lazy-loaded) overlay rather than
 the core Settings panel so the entry bundle stays lean under the size budget.
-Arcade blips (`open-arcade`, `arcade-eat`, `arcade-bonus`, `arcade-milestone`,
-`arcade-highscore`, `arcade-snake-over`, `arcade-point`, `arcade-near`,
-`arcade-flap`, `arcade-over`, `arcade-best`, and the merge-drop
-`arcade-drop`/`arcade-merge`/`arcade-nova`) route on that channel in the pure
-`soundMixer` `EVENT_SOUNDS` table, so a player can quiet a noisy game
-independently of world sfx. Scope is **arcade-wide**, not per-game: every game
-shares the same domain cues and the `SfxBridge` is game-agnostic (it only
-forwards the event payload to the pure `cueRate` for tier-pitched merge chimes), so a
-per-game volume would mean threading the active game through the global bridge for
-marginal value — arcade-wide is the clean seam and still honours the pure-mixer
-rule (games stay audio-agnostic; the mixer decides the blip).
+Arcade cues route on that channel in the pure `soundMixer` `EVENT_SOUNDS` table.
+Besides the original per-game cues (`arcade-eat`, `arcade-bonus`,
+`arcade-milestone`, `arcade-highscore`, `arcade-snake-over`, `arcade-point`,
+`arcade-near`, `arcade-flap`, `arcade-hit`, `arcade-over`, `arcade-best`) there is
+a **shared cabinet vocabulary** every new game reuses instead of shipping
+near-duplicate clips: `arcade-chime {step}` (ONE clip repitched per combo step by
+`soundMixer.chimePitchRate` via `cueRate`), `arcade-fanfare`, `arcade-bounce`,
+`arcade-zap`, `arcade-boom`, `arcade-powerup`, `arcade-select`, `arcade-coin`
+(synthesized in `scripts/curate_audio.py` → `synth_arcade3`). Scope is
+arcade-wide, not per-game.
 
-**Snake's faithful port.** Snake keeps the owner-approved white board: a local
-difficulty menu (easy / normal / hard), bonus food, crisp fixed-size cells,
-instant steering, and interpolation glide between reducer ticks. Its difficulty
-is stored inside the lazy game surface, not in the shared HUD settings. The
-header's **screen-shake** toggle remains shared by the other cabinets; the white
-Snake renderer accepts that live prop but intentionally has no shake layer.
-Death reports immediately so the overlay can submit the score and use the
-server's authoritative `newBest` result while its existing terminal hold shows
-the feedback card.
+**Snake's faithful port.** Snake keeps the owner-approved white board: its own
+SELECT SPEED menu (easy / normal / hard, restyled as a cabinet screen), bonus
+food, crisp fixed-size cells, instant steering, and interpolation glide between
+reducer ticks. Its difficulty is stored inside the lazy game surface, not in the
+shared HUD settings. The white Snake renderer accepts the live shake prop but
+intentionally has no shake layer.
 
-**Architecture — pure rules, thin renderers, audio-agnostic:**
+**Architecture — registry, pure rules, thin renderers, audio-agnostic:**
 
+- **One registry** (`src/ui/arcade/registry.ts`, `ARCADE_CABINETS`) keyed by the
+  shared `ARCADE_GAMES` tuple — adding an id there without an entry is a compile
+  error. Each entry is plain data (marquee title/genre, tagline, how-to lines,
+  control legend, theme colours, terminal hold) plus a lazy `load()`; the
+  overlay, attract card, control deck and tests all read it. `cabinet/lazyGame.ts`
+  builds one `React.lazy` per cabinet at module load, so **every game is its own
+  chunk** fetched only when that cabinet is opened.
 - **Rules** live in pure modules under `src/game/arcade/` — `snake.ts`,
-  `flappy.ts`, `mergedrop.ts`, plus a seeded PRNG (`prng.ts`). Plain values in,
-  plain values out; no Phaser/net/DOM imports. Randomness flows through the
-  serializable `rngSeed` in each state, so *a given seed + input script always
-  reproduces a run* (asserted by determinism tests). Each module lands with its
-  vitest file in the same commit.
-- **Snake feedback is split into draw-only helpers** under
-  `src/ui/arcade/snake/`: white grid, food/bonus animation, death FX,
-  interpolation, and rounded body drawing. The reducer remains the only source
-  of gameplay decisions.
-- **Renderers** are thin React components (`src/ui/arcade/`): one per game, they
-  own a canvas/DOM surface, run the module's tick/reduce on a loop, draw the
-  returned state, and report score/game-over upward. No game *rules* in a
-  renderer or the scene. The overlay (`ArcadeOverlay.tsx`) and its game modules
-  are **lazy-loaded** — a separate chunk, so no cabinet's code ever bloats the
-  entry bundle (only the tiny `ARCADE_GAMES` registry entry is shared).
-  Flappy's drawing code is split
-  its art into small draw-only modules beside it — Flappy's live in
-  `src/ui/arcade/flappy/` (`scenery`, `pipes`, `bird`, `hud`, `fx`, `render`),
-  procedural canvas art with no assets to ship. `FlappyGame.tsx` itself is
-  the fixed-step loop (`FLAPPY_STEP` accumulator on rAF), input, and event
-  wiring.
-- **Sound stays out of game logic:** games emit domain events on `eventBus`
-  (`arcade-eat`, `arcade-point`, `arcade-near`, `arcade-flap`, `arcade-hit`,
-  `arcade-over`, `arcade-best`, and the merge-drop
-  `arcade-drop`/`arcade-merge`/`arcade-nova`); `open-arcade` opens the overlay. The sound
-  mixer's event→clip table decides the blip — including the playback rate for
-  tier-pitched cues (see *Sound + polish pipeline*) — the games never touch audio. Every arcade cue
-  plays on the dedicated `arcade` channel, which has its own volume + mute in
-  the overlay header (also toggled with **M**), independent of world sfx.
+  `flappy.ts`, `brickblitz.ts`, `starsentry.ts`, `skystack.ts`, the vs-CPU
+  `boardCpu.ts` (search) + `cpuGauntlet.ts` (run ladder), plus a seeded PRNG
+  (`prng.ts`) and juice (`juice.ts`). Plain values in, plain values out; no
+  Phaser/net/DOM imports. Randomness flows through the serializable `rngSeed`
+  in each state, so *a given seed + input script always reproduces a run*
+  (asserted by determinism tests). Each module lands with its vitest file.
+- **The canvas kit** (`src/ui/arcade/kit/`) is the shared runtime for the
+  Arcade 3.0 cabinets: `useCabinet` (fixed-step loop via `useArcadeLoop`,
+  input, juice, score/game-over reporting, bus sounds), `useArcadeInput` +
+  `keymap` (six logical buttons — stick + A/B — for keyboard, pointer, and
+  right-click = B), `draw` (pixel text, glow, bevel blocks, particles) and
+  `sprite` (text-art sprites rasterised once to offscreen canvases). A cabinet
+  supplies only its reducer, an event→feedback mapping and a `render` function.
+  Pixel cabinets draw into a fixed low-res backing store (240×320) that CSS
+  scales up nearest-neighbour (`.arcade-pixel`).
+- **Renderers** are thin components implementing `ArcadeGameProps` (`seed`,
+  `paused`, `shake`, `onScore`, `onGameOver`, optional `bestScore`): Snake and
+  Flappy keep their own loops (`src/ui/arcade/snake/`, `src/ui/arcade/flappy/`
+  draw-only helpers); the new cabinets live in `src/ui/arcade/games/`. No game
+  *rules* in a renderer or the scene.
+- **Sound stays out of game logic:** games emit domain events on `eventBus`;
+  `open-arcade` opens the overlay. The mixer decides the clip and pitch.
 - **High scores** are one REST resource (`/api/v1/arcade/scores`), shapes in
-  `@metaverse/shared`. The overlay shows your best + a top-N leaderboard per
-  cabinet. A submission returns an authoritative `newBest` verdict computed
-  atomically with the score upsert; the client never tries to infer the pre-run
-  best from racing leaderboard requests. **Scores are client-reported and trusted
-  at this level** — there is
-  no server-side play validation, so the leaderboard is best treated as
-  cosmetic; hardening (server replay/authoritative sim) is out of scope for
-  Phase 1.
+  `@metaverse/shared`. A submission returns an authoritative `newBest` verdict
+  computed atomically with the score upsert. **Scores are client-reported and
+  trusted at this level** — there is no server-side play validation, so the
+  leaderboard is best treated as cosmetic. Server load is one REST write per
+  finished run; all gameplay (including the CPU opponents) runs in the browser.
 
-**To add a new arcade game** (module contract): create `src/game/arcade/<game>.ts`
-exporting `init<Game>(seed) → State`, a per-tick/per-input reducer
-(`<game>Tick`/`<game>Input`/`move<Game>`) that is pure and deterministic given
-`rngSeed`, plus its `.test.ts` (transition table + a determinism test). Add the
-id to `ARCADE_GAMES` in `@metaverse/shared`. Write a thin renderer in
-`src/ui/arcade/` implementing `ArcadeGameProps` (`seed`, `paused`, `onScore`,
-`shake`, `onScore`, `onGameOver`) and register it in `ArcadeOverlay`'s `GAMES` map. Place a cabinet
-by editing `scripts/gen_campus.py` (a solid `furn(...)` sprite + an
-`interactType="arcade"` interactable carrying a `game` payload) and regenerate
-the map — never hand-edit `campus.json`. Add a cabinet sprite via
-`scripts/gen_arcade_sprites.py` (+ BootScene key + an ATTRIBUTIONS row).
+**The vs-CPU cabinets.** Tic-Tac-Toe and Connect Four reuse the **shared board
+rules** (`@metaverse/shared` games — never re-derived): `boardCpu.ts` searches
+them (memoised minimax for tic-tac-toe; negamax + alpha-beta with iterative
+deepening and a 45k-node budget for Connect Four, so a MASTER move is ~0.1s).
+Every level takes an immediate win and blocks an immediate loss; ROOKIE / PRO /
+MASTER differ by search depth and a seeded "slip" rate. `cpuGauntlet.ts` is the
+run: ROOKIE for rounds 1-2, PRO for 3-5, MASTER from 6; the human moves first in
+odd rounds; wins score 100 / 250 / 500 by level plus a 50-point streak bonus;
+draws are free; three hearts, a loss costs one.
 
-#### Stellar Forge — the merge-drop cabinet (Arcade 2.0)
-
-The flagship cabinet (`merge-drop`, east of the Arcade Hall doorway at tile
-82,96). You release celestial bodies into a gravity well; two touching bodies of
-the same tier fuse into the next rung of a ten-step evolution ladder (Pebble →
-Meteoroid → Asteroid → Comet → Moon → Terra → Ice Giant → Gas Giant → Dwarf Star
-→ Sun), and two Suns go **supernova** for a bonus. Let the stack sit above the
-danger line and the run ends. Aim with `← →` / `A D` or the mouse; drop with
-Space / click.
-
-- **Physics is part of the pure reducer** (`game/arcade/mergedrop.ts`), not a
-  library: a fixed-timestep position-based (Verlet) solver — gravity, a speed
-  cap so nothing tunnels, fixed-order circle/circle relaxation passes, and a
-  positional well clamp. **Determinism is load-bearing** (race mode replays
-  these states), so the module uses only `+ - * /`, `Math.sqrt`, `Math.floor`
-  and `Math.min/max` — never `Math.pow`/`Math.hypot`/`Math.sin`, never wall-clock
-  time, and every loop walks a fixed index order. Spawns come off `rngSeed`
-  through a fixed 8-slot table. `mergedrop.test.ts` asserts step-for-step replay
-  equality for a seed + input script, plus the merge/chain/supernova/overflow
-  transitions.
-- **The renderer owns presentation only** (`ui/arcade/MergeDropGame.tsx`):
-  particles, screen shake, the chain banner, glow/wobble and the starfield. It
-  reacts to the reducer's domain events (`drop`/`merge`/`nova`/`over`) — it never
-  decides a rule. Its own randomness also runs through `prng.ts`, never
-  `Math.random`.
-- **Per-tier merge pitch, decided by the mixer.** The game emits
-  `arcade-merge {tier}`; `soundMixer.mergePitchRate` turns the tier into an
-  HTMLAudio `playbackRate` (via `cueRate`, applied by `sfx.playCue`), so one
-  clip covers the whole ladder instead of ten near-identical files. Adding
-  another tier-pitched cue means extending `cueRate` — never calling audio from
-  game logic.
+**To add a new arcade game** (module contract): create
+`src/game/arcade/<game>.ts` exporting `init<Game>(seed) → State` and a pure,
+deterministic `step(state, input) → { state, events }`, plus its `.test.ts`
+(transition table + a determinism test). Add the id to `ARCADE_GAMES` and
+`ARCADE_SCORE_GAMES` (+ `SCORE_GAME_BY_ARCADE_GAME`) in `@metaverse/shared`.
+Write a renderer in `src/ui/arcade/games/` on `useCabinet` and register it in
+`registry.ts`. Add a cabinet sprite to `scripts/gen_arcade_sprites.py` (+ the
+BootScene key + an ATTRIBUTIONS row) and an `ARCADE_CABINETS` row in
+`scripts/gen_campus.py`, then regenerate the map — never hand-edit
+`campus.json`. Deploy the backend with (or before) the frontend so the new score
+namespace is accepted.
 
 ### Board-game tables (two-player, server-authoritative, PRD 11 phase 2)
 
-Two board-game tables (tic-tac-toe, Connect-4) sit in the SW campus plaza. Each
+Four board-game tables (two tic-tac-toe, two Connect-4) sit in the Arcade Hall
+(an SW block and a mirrored SE block; ids in shared `BOARD_TABLES`). Each
 has two opposite seats: walk up to a seat and press **E** to sit down. Once both
 seats are taken, each player gets a **match offer** — click *Accept match* in the
 HUD panel; when both accept, the match starts. Click a cell (tic-tac-toe) or a
