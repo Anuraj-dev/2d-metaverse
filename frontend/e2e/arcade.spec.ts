@@ -1,13 +1,14 @@
 import { test, expect } from "@playwright/test";
 import { signUpAndJoin, walkTo } from "./helpers";
 
-// The arcade cabinets now live inside the dedicated Arcade Room in the south
-// campus (PRD 16). The room's north doorway aligns with the full-height x=79-80
-// stone artery running down from spawn, so the route is: east onto the artery,
-// straight south through coworking into the room, down to the open approach row
-// (99), then across to a cabinet. The Flappy cabinet sits at tile (76,96) west of
-// the doorway; its zone covers rows 96-99 and the collision-free approach is
-// rows 98-99 (foot point fy = player.y + 8 lands inside px 1536-1600).
+// The arcade cabinets live inside the dedicated Arcade Hall in the south campus
+// (PRD 16, enlarged in Arcade 3.0). The hall's north doorway aligns with the
+// full-height x=79-80 stone artery running down from spawn, so the route is:
+// east onto the artery, straight south through coworking into the hall, down to
+// the red-tile approach runner (rows 98-99), then across to a cabinet. The
+// Flappy cabinet sits at tile (76,96) just west of the doorway; its zone covers
+// rows 96-99 and the collision-free approach is rows 98-99 (foot point
+// fy = player.y + 8 lands inside px 1536-1600).
 test("arcade: walk into the arcade room, open a cabinet, play, and close", async ({ page }) => {
   await signUpAndJoin(page, { map: "campus" });
   await page.locator(".game-canvas canvas").click();
@@ -41,6 +42,13 @@ test("arcade: walk into the arcade room, open a cabinet, play, and close", async
   await expect(page.locator(".arcade-sound")).toBeVisible();
   await expect(page.getByLabel("Mute arcade sound")).toBeVisible();
   await expect(page.getByLabel("Enter fullscreen")).toBeVisible();
+
+  // Arcade 3.0: every cabinet opens on its attract (title) screen; Enter is
+  // PRESS START and drops a coin.
+  await expect(page.locator('[data-panel="attract"]')).toHaveAttribute("data-open", "true");
+  await expect(page.getByRole("button", { name: "Press start" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-panel="attract"]')).toHaveAttribute("data-open", "false");
 
   // Play a couple of inputs (flap); the overlay stays up.
   await page.keyboard.press("Space");

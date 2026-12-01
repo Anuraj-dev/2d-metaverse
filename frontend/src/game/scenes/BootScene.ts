@@ -46,7 +46,10 @@ export default class BootScene extends Phaser.Scene {
     // furniture (office interior)
     const furniture = [
       "chair", "chair_side", "table_round", "table_small", "desk", "plant_big", "plant_small",
-      "sofa_small", "water", "clock", "arcade_snake", "arcade_flappy", "arcade_merge-drop",
+      "sofa_small", "water", "clock",
+      // Arcade 3.0 cabinets + hall dressing (scripts/gen_arcade_sprites.py).
+      "arcade_snake", "arcade_flappy", "arcade_brick-blitz", "arcade_star-sentry", "arcade_sky-stack",
+      "arcade_ttt-cpu", "arcade_c4-cpu", "arcade_claw", "arcade_claw_teal", "arcade_neon",
       // LimeZu interior props (scripts/gen_limezu_sprites.py). Catalog: docs/art/limezu-catalog.md
       // Only keys the map or WorldScene actually uses are preloaded; maps.test.ts guards both directions.
       "lz_ac", "lz_armchair", "lz_armchair_side", "lz_bench_gold", "lz_bin", "lz_board", "lz_bookshelf",

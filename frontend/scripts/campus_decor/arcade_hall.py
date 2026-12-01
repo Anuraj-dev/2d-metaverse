@@ -1,37 +1,36 @@
-"""Game Arcade hall — LimeZu art pass (games room).
+"""Game Arcade hall — Arcade 3.0 art pass (the "go big" rebuild).
 
-The room is small (19x13 interior) and holds four things, nothing else: the
-three arcade cabinets on the north wall (Snake, Flappy, Stellar Forge), the two
-board tables on a parquet mat in the south-west, and a minimal snack point
-against the east wall. Two wall sprites dress the cabinet line. The middle is
-deliberately empty spectator floor.
+The hall (interior x=68..104, y=95..111) holds, and only holds:
+  · seven upright cabinets on the north wall (authored by gen_campus.py from
+    its ARCADE_CABINETS list — this module never places them),
+  · a prize corner in the NE: two claw machines + a wall-hung neon sign,
+  · a snack point on the east wall (vending shelf + cooler),
+  · two board-table blocks (SW + SE, four two-player tables) on parquet mats,
+  · a corner plant in each south corner.
+The centre is deliberately open spectator floor.
 
-Geometry it has to live with (all frozen):
-  interior  x=68..86, y=95..107      door gap  x=78-81 on the north wall (y=94)
-  cabinets  f_arcade_snake @ (71,96), f_arcade_flappy @ (76,96),
-            f_arcade_merge-drop @ (82,96)
-            each pairs with a 2x4 interactable (snake 71-72 / flappy 76-77 /
-            merge-drop 82-83, y=96-99)
-  board     ttt table (72,102) seats (70,102)(74,102);
-            c4  table (72,105) seats (70,105)(74,105)
-  stage     arcade_zone covers the full interior (not a placement constraint)
+Geometry it has to live with (all frozen by gen_campus):
+  interior  x=68..104, y=95..111      door gap  x=78-81 on the north wall (y=94)
+  cabinets  anchors x=70,73,76 | 83,86,89,92 at y=96 (32x48 art, rows 95-97);
+            interactables cover x..x+1, y=96-99
+  board     SW tables (72,102)+(72,105), seats x=70/74
+            SE tables (96,102)+(96,105), seats x=94/98
 
 Walkability rules the placement below obeys (player body is 18px; tiles are 16px,
 so every lane must be >=2 tiles):
   · cols 78-81 stay free of solid bodies — door spine from the threshold south
-  · rows 98-99 under both cabinet interactables stay clear (play stance)
-  · the board-table block (x=70-74, y=102-105) carries no props at all; it is
-    approached from the east (x>=76) and from the north (y=100-101 cross-aisle)
-  · the room centre (x=76-83, y=100-106) is open floor — spectator space
-  · every solid sits on the wall line; nothing solid stands in open floor
+  · rows 98-99 (the red-tile cabinet runner) stay clear along the whole hall
+    (play stance for every cabinet + the e2e corridor)
+  · the board blocks carry no props; they are approached from the open centre
+  · every solid sits flush to a wall; nothing solid stands in open floor
 
-Floor note: gen_campus builds the arcade shell (tan + moss runners) AFTER the
-district floor phase, so cream paint in phase='floor' is overwritten. Floors
-are therefore re-applied at the start of phase='furniture' (still only ground
-tiles — never walls / seats / interactables).
+Floor note: gen_campus builds the arcade shell AFTER the district floor phase,
+so anything painted in phase='floor' would be overwritten. Floors are
+therefore painted at the start of phase='furniture' (still only ground tiles —
+never walls / seats / interactables).
 """
 
-AH_X0, AH_Y0, AH_X1, AH_Y1 = 68, 95, 86, 107  # interior, inclusive
+AH_X0, AH_Y0, AH_X1, AH_Y1 = 68, 95, 104, 111  # interior, inclusive
 
 
 def decorate(ctx, phase: str) -> None:
@@ -47,24 +46,27 @@ def decorate(ctx, phase: str) -> None:
 
 
 def _paint_floor(ctx) -> None:
-    # Cream wall-to-wall. Two accents only, both marking a function:
-    # the parquet mat the board tables and their seats sit on, and the slate
-    # tile of the snack corner. The centre stays plain cream.
-    ctx.fill_pattern(AH_X0, AH_Y0, AH_X1, AH_Y1, ctx.FLOOR_CREAM)
-    ctx.fill_pattern(70, 101, 74, 106, ctx.FLOOR_PARQUET)  # board-table mat
-    ctx.fill_pattern(84, 95, 86, 99, ctx.FLOOR_SLATE)  # snack corner (E wall)
-    # Door gap: shell paves stone; cream threshold so the entrance reads as room.
-    ctx.fill_pattern(78, 94, 81, 94, ctx.FLOOR_CREAM)
+    # Charcoal arcade carpet wall-to-wall; a red quarry-tile runner marks the
+    # cabinet play strip and the entrance; parquet mats mark both board blocks.
+    ctx.fill_pattern(AH_X0, AH_Y0, AH_X1, AH_Y1, ctx.FLOOR_CARPET)
+    ctx.fill_pattern(AH_X0, 98, AH_X1, 99, ctx.FLOOR_BRICK)  # cabinet runner
+    ctx.fill_pattern(78, 94, 81, 97, ctx.FLOOR_BRICK)  # threshold + door spine
+    ctx.fill_pattern(69, 101, 75, 106, ctx.FLOOR_PARQUET)  # SW board mat
+    ctx.fill_pattern(93, 101, 99, 106, ctx.FLOOR_PARQUET)  # SE board mat
 
 
 def _furnish(ctx) -> None:
-    # Cols 78-81 never solid. Rows 98-99 under the cabinets stay free of solids.
+    # Cols 78-81 never solid. Rows 98-99 never solid.
 
-    # ── Cabinet wall dressing (non-solid, flush to the north wall) ────────
-    ctx.furn("f_lz_poster_grid", 69, 95, False)  # poster left of the snake cab
-    # Chalk scoreboard, hung in the gap between the two cabinet sprites
-    # (snake ends at x=72.5, flappy starts at x=75.5).
-    ctx.furn("f_lz_chalkboard", 74, 95, False)
+    # ── Prize corner (NE): neon sign on the north wall + two claw machines ──
+    ctx.furn("f_arcade_neon", 96, 95, False)  # wall-hung, spans x=95-97
+    ctx.furn("f_arcade_claw", 100, 96, True)
+    ctx.furn("f_arcade_claw_teal", 103, 96, True)
 
-    # ── Snack point (east wall) ───────────────────────────────────────────
-    ctx.furn("f_lz_vending_shelf", 85, 96, True)
+    # ── Snack point (east wall) ──────────────────────────────────────────
+    ctx.furn("f_lz_vending_shelf", 103, 101, True)
+    ctx.furn("f_lz_fridge", 104, 103, True)
+
+    # ── Corner plants (south wall) ───────────────────────────────────────
+    ctx.furn("f_lz_plant", 69, 110, True)
+    ctx.furn("f_lz_plant", 103, 110, True)

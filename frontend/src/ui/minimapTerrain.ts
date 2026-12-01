@@ -103,6 +103,20 @@ export const TERRAIN_COLORS: Readonly<Record<number, string>> = {
   2490: "#7a8490",
   2491: "#7a8490",
   2492: "#7a8490",
+  // FLOOR_BRICK — arcade cabinet runner (locals 96-98 / 113-115)
+  2371: "#9a4a44",
+  2372: "#9a4a44",
+  2373: "#9a4a44",
+  2388: "#9a4a44",
+  2389: "#9a4a44",
+  2390: "#9a4a44",
+  // FLOOR_CARPET — charcoal arcade carpet (locals 201-203 / 218-220)
+  2476: "#6f6a6e",
+  2477: "#6f6a6e",
+  2478: "#6f6a6e",
+  2493: "#6f6a6e",
+  2494: "#6f6a6e",
+  2495: "#6f6a6e",
   // FLOOR_PARQUET (locals 232-234 / 249-251)
   2507: "#96693f",
   2508: "#96693f",

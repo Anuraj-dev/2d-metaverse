@@ -50,7 +50,7 @@ class DecorContext:
     """The whole surface a district module is allowed to touch.
 
     Deliberately tiny: append furniture, paint a ground pattern, and the four
-    LimeZu floor blocks to paint with. Placement legality is not queryable here
+    LimeZu floor blocks to paint with (plus the arcade carpet + quarry tile). Placement legality is not queryable here
     — it is checked centrally against the real rules in
     `frontend/src/game/maps.test.ts`, which is the only authority on it.
     """
@@ -59,6 +59,8 @@ class DecorContext:
     FLOOR_PARQUET: object
     FLOOR_TEAL: object
     FLOOR_SLATE: object
+    FLOOR_CARPET: object
+    FLOOR_BRICK: object
 
     furn: Callable[[str, int, int, bool], None]
     fill_pattern: Callable[[int, int, int, int, object], None]
@@ -86,6 +88,8 @@ def build_context(
         FLOOR_PARQUET=floor_patterns["FLOOR_PARQUET"],
         FLOOR_TEAL=floor_patterns["FLOOR_TEAL"],
         FLOOR_SLATE=floor_patterns["FLOOR_SLATE"],
+        FLOOR_CARPET=floor_patterns["FLOOR_CARPET"],
+        FLOOR_BRICK=floor_patterns["FLOOR_BRICK"],
         furn=furn,
         fill_pattern=fill_pattern,
     )

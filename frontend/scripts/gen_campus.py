@@ -80,6 +80,8 @@ FLOOR_PARQUET = rb_block(13)   # warm herringbone parquet  (locals 232-234/249-2
 FLOOR_TEAL    = rb_block(9)    # mint patterned floor tile (locals 164-166/181-183)
 FLOOR_CREAM   = rb_block(7)    # pale cross-patterned tile (locals 130-132/147-149)
 FLOOR_SLATE   = rb_block(11)   # soft grey-blue screed     (locals 198-200/215-217)
+FLOOR_CARPET  = rb_block(11, 14)  # charcoal arcade carpet (locals 201-203/218-220)
+FLOOR_BRICK   = rb_block(5)       # red quarry tile — arcade cabinet runner (locals 96-98/113-115)
 
 # Transparent flower overlays for the ground_decor layer
 FLOWER_RED    = 204  # idx 41 — orange/red diamond flower
@@ -288,11 +290,12 @@ _decor_floor_ctx = campus_decor.build_context(
     floor_patterns={
         "FLOOR_CREAM": FLOOR_CREAM, "FLOOR_PARQUET": FLOOR_PARQUET,
         "FLOOR_TEAL": FLOOR_TEAL, "FLOOR_SLATE": FLOOR_SLATE,
+        "FLOOR_CARPET": FLOOR_CARPET, "FLOOR_BRICK": FLOOR_BRICK,
     },
 )
 campus_decor.apply_district_floors(_decor_floor_ctx)
 
-# ── ARCADE HALL (S, east of the hostel) ──────────────────────────────────────
+# ── ARCADE HALL (S, east of the hostel) — Arcade 3.0 "go big" rebuild ──────
 # A dedicated, enclosed games hall well south of the plaza and FAR from the
 # auditorium (NE). It is a PUBLIC walk-in building — walls + a wide open doorway,
 # authored exactly like the HQ shell: **no `roomBounds`, no `doorZone`, no
@@ -300,25 +303,25 @@ campus_decor.apply_district_floors(_decor_floor_ctx)
 # rollback (`WorldScene.keepLockedRoomsClosed`) bounces the player out of ANY
 # `roomBounds` rect they have not been admitted to, so giving this hall a
 # roomBounds would make it unenterable (it has no knock/access path). Skipping
-# roomBounds keeps it freely walk-in (the trade-off is no private audio zone —
-# voices carry through the doorway, exactly as they did for the old open-plaza
-# cabinets). No seats also means it can never arm the all-seated meeting trigger.
-# The three cabinets line the north wall; players approach each from the open
-# floor to its south. A stone spur off the full-height x=79-80 artery paves the
-# walk from spawn straight south to the door.
-AX0, AY0, AX1, AY1 = 67, 94, 87, 108
+# roomBounds keeps it freely walk-in (the trade-off is no private audio zone).
+# No seats also means it can never arm the all-seated meeting trigger.
+#
+# Arcade 3.0 doubles the hall eastward over the open grass (x 88-105) and two
+# rows south: seven upright cabinets line the north wall (three west of the
+# doorway, four east), a claw-machine prize corner + neon sign fill the NE, and
+# two board-table blocks (four two-player tables) sit in the SW and SE. The
+# centre is deliberately open spectator floor. A stone spur off the full-height
+# x=79-80 artery paves the walk from spawn straight south to the door.
+AX0, AY0, AX1, AY1 = 67, 94, 105, 112
 # Wide (4-tile) north entrance centred on the x=79-80 stone artery running down
 # from spawn — a generous games-hall doorway that players thread comfortably.
 ARCADE_DOOR_X = 78
 ARCADE_DOOR_W = 4
 wall_rect(AX0, AY0, AX1, AY1)
 door_gap(ARCADE_DOOR_X, AY0, width=ARCADE_DOOR_W)
-# Interior: tan-plank hall with an olive-checker runner down the cabinet row and
-# a centre rug — cohesive with the existing indoor palette (no new tiles).
+# Interior base (re-skinned by campus_decor/arcade_hall.py in its furniture
+# pass — this keeps the shell valid on its own).
 fill(ground, AX0 + 1, AY0 + 1, AX1 - 1, AY1 - 1, FLOOR_ACC)
-fill(ground, AX0 + 2, AY0 + 2, AX1 - 2, AY0 + 2, FLOOR_MOSS)          # cabinet-row runner
-fill(ground, (AX0 + AX1) // 2 - 3, (AY0 + AY1) // 2,
-     (AX0 + AX1) // 2 + 3, (AY0 + AY1) // 2 + 1, FLOOR_MOSS)          # centre rug
 # Pave the threshold + the spur down from the coworking deck (the artery is
 # already stone above y=88; this makes the door row read as a paved entrance).
 fill(ground, ARCADE_DOOR_X, AY0, ARCADE_DOOR_X + ARCADE_DOOR_W - 1, AY0, STONE)
@@ -503,9 +506,10 @@ interactables_objs = [
                  "  Cafe (SW)               — social lounge\n"
                  "  Coworking (SE)          — open desk pods\n"
                  "  Mandakini Hostel (south)— Rooms 1, 2, 3\n"
-                 "  Game Arcade (south)     — Snake, Flappy,\n"
-                 "                            Stellar Forge\n"
-                 "                            + Tic-Tac-Toe & Connect 4\n\n"
+                 "  Game Arcade (south)     — 7 cabinets: Snake, Flappy,\n"
+                 "                            Brick Blitz, Star Sentry,\n"
+                 "                            Sky Stack + board vs CPU\n"
+                 "                            + 4 two-player tables\n\n"
                  "Tip: head south past coworking for\n"
                  "the Game Arcade — or portal across the park!"
              )},
@@ -530,47 +534,38 @@ interactables_objs = [
              )},
         ],
     },
-    # ── Arcade cabinets (PRD 16) — now inside the dedicated Arcade Room (north
-    # wall, rows 96-99). Each zone covers its cabinet tile plus the three open
-    # tiles below it: the 32px solid cabinet body clears by row 98, so rows 98-99
-    # give a collision-free approach strip that is still inside the findNear rect.
-    # `game` selects the module. Snake/Flappy sit west of the north doorway
-    # (x=79-80), Stellar Forge east of it. (2048 was retired — PRD 25.36.)
-    {
-        "id": 40010, "name": "arcade_snake",
-        "x": 71 * TS, "y": 96 * TS, "width": 2 * TS, "height": 4 * TS,
-        "rotation": 0, "type": "", "visible": True,
-        "properties": [
-            {"name": "interactType", "type": "string", "value": "arcade"},
-            {"name": "label",        "type": "string", "value": "Snake"},
-            {"name": "game",         "type": "string", "value": "snake"},
-        ],
-    },
-    {
-        "id": 40011, "name": "arcade_flappy",
-        "x": 76 * TS, "y": 96 * TS, "width": 2 * TS, "height": 4 * TS,
-        "rotation": 0, "type": "", "visible": True,
-        "properties": [
-            {"name": "interactType", "type": "string", "value": "arcade"},
-            {"name": "label",        "type": "string", "value": "Flappy"},
-            {"name": "game",         "type": "string", "value": "flappy"},
-        ],
-    },
-    # Stellar Forge (Arcade 2.0) — the flagship cabinet, EAST of the north
-    # doorway (x=79-80) so it gets its own wall run and the doorway descent
-    # stays clear. Same zone shape as its neighbours: the cabinet tile plus the
-    # three open tiles below it (rows 96-99), collision-free from row 98.
-    {
-        "id": 40012, "name": "arcade_merge_drop",
-        "x": 82 * TS, "y": 96 * TS, "width": 2 * TS, "height": 4 * TS,
-        "rotation": 0, "type": "", "visible": True,
-        "properties": [
-            {"name": "interactType", "type": "string", "value": "arcade"},
-            {"name": "label",        "type": "string", "value": "Stellar Forge"},
-            {"name": "game",         "type": "string", "value": "merge-drop"},
-        ],
-    },
+    # ── Arcade cabinets (Arcade 3.0) — generated below from ARCADE_CABINETS.
 ]
+
+# Seven upright cabinets on the arcade hall's north wall (rows 95-97 of art).
+# Each 32x48 sprite is anchored at row 96 and spans rows 95-97; its solid body
+# clears by row 98, so the interactable (cabinet tile + the three tiles below,
+# rows 96-99) leaves a collision-free approach strip on rows 98-99. Cabinets sit
+# every 3 tiles (2-wide body + 1-tile gap); cols 78-81 (the doorway descent)
+# stay clear. `game` selects the cabinet module; ids/labels must match the
+# shared ARCADE_GAMES + the frontend cabinet registry (maps.test.ts checks).
+ARCADE_CABINETS = [
+    # (anchor x, game id, label)
+    (70, "sky-stack",   "Sky Stack"),
+    (73, "snake",       "Snake"),
+    (76, "flappy",      "Flappy"),       # e2e: frontend/e2e/arcade.spec.ts walks here
+    (83, "brick-blitz", "Brick Blitz"),
+    (86, "star-sentry", "Star Sentry"),
+    (89, "ttt-cpu",     "Tic-Tac-Toe vs CPU"),
+    (92, "c4-cpu",      "Connect Four vs CPU"),
+]
+CABINET_ROW = 96
+for _i, (_cx, _game, _label) in enumerate(ARCADE_CABINETS):
+    interactables_objs.append({
+        "id": 40010 + _i, "name": f"arcade_{_game.replace('-', '_')}",
+        "x": _cx * TS, "y": CABINET_ROW * TS, "width": 2 * TS, "height": 4 * TS,
+        "rotation": 0, "type": "", "visible": True,
+        "properties": [
+            {"name": "interactType", "type": "string", "value": "arcade"},
+            {"name": "label",        "type": "string", "value": _label},
+            {"name": "game",         "type": "string", "value": _game},
+        ],
+    })
 
 # ── STAGE (Auditorium) ───────────────────────────────────────────────────
 # stage_zone   — audience area (tiles 82-117, y=16-43)
@@ -671,19 +666,16 @@ _decor_furn_ctx = campus_decor.build_context(
     floor_patterns={
         "FLOOR_CREAM": FLOOR_CREAM, "FLOOR_PARQUET": FLOOR_PARQUET,
         "FLOOR_TEAL": FLOOR_TEAL, "FLOOR_SLATE": FLOOR_SLATE,
+        "FLOOR_CARPET": FLOOR_CARPET, "FLOOR_BRICK": FLOOR_BRICK,
     },
 )
 campus_decor.apply_district_furniture(_decor_furn_ctx)
 
-# Arcade Room (south) — solid cabinets lining the north wall; each pairs with an
-# arcade interactable zone at the same tile (see interactables_objs). Plus a
-# little themed dressing so the hall doesn't read empty.
-furn("f_arcade_snake",      71, 96, True)
-furn("f_arcade_flappy",     76, 96, True)
-# Stellar Forge — east of the doorway (cols 78-81 free), west of the snack
-# corner dressing in campus_decor/arcade_hall.py. Same wall run as its neighbours.
-furn("f_arcade_merge-drop", 82, 96, True)
-# Arcade dressing: re-authored in scripts/campus_decor/ (LimeZu art pass).
+# Arcade hall (south) — one solid upright cabinet per ARCADE_CABINETS entry,
+# paired with the interactable at the same anchor (see interactables above).
+# Sprites: scripts/gen_arcade_sprites.py. Hall dressing: campus_decor/arcade_hall.py.
+for _cx, _game, _label in ARCADE_CABINETS:
+    furn(f"f_arcade_{_game}", _cx, CABINET_ROW, True)
 
 
 # ── Board-game tables (PRD 11 phase 2; relocated into the arcade, PRD 22) ──
@@ -725,6 +717,10 @@ def board_table(table_id, game, label, cx, ty):
 # floor; centre tile carries the solid table sprite). cx=72 → seats at 70/74.
 board_table("ttt-1", "tictactoe", "Tic-Tac-Toe", 72, 102)
 board_table("c4-1",  "connect4",  "Connect 4",   72, 105)
+# Arcade 3.0: a mirrored second block in the hall's SE so more pairs can play at
+# once (ids registered in shared BOARD_TABLES; seats at 94/98 on the mat).
+board_table("ttt-2", "tictactoe", "Tic-Tac-Toe", 96, 102)
+board_table("c4-2",  "connect4",  "Connect 4",   96, 105)
 
 # ── SIGNAGE / WAYFINDING (PRD 24 / 24.1) ──────────────────────────────────────
 # Zep-style in-world naming: NO floating sprites, NO facade plaques (removed in
@@ -775,7 +771,7 @@ def floor_name(name, tx, ty, area):
 floor_name("floor_cauvery",   54, 18, "cauvery")     # HQ lobby, inside the south doors
 floor_name("floor_stage",     99, 40, "stage")       # auditorium audience, near south door
 floor_name("floor_mandakini", 31, 97, "mandakini")   # hostel forecourt, off the north facade
-floor_name("floor_arcade",    77, 99, "arcade")       # arcade upper hall, just inside the entrance
+floor_name("floor_arcade",    86, 103, "arcade")      # arcade hall centre, open spectator floor
 
 # Directional ground labels at major junctions (arrows point the way).
 ground_label("ground_plaza_cauvery",   64, 45, "cauvery",   "up")

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "fs";
 import { dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AREA_NAMES, ARCADE_GAMES } from "@metaverse/shared";
+import { AREA_NAMES, ARCADE_GAMES, BOARD_TABLES } from "@metaverse/shared";
 import { MAPS, DEFAULT_MAP, activeMapKey, activeMap } from "./maps";
 import { roomAreasFromObjects, zoneAt, type TiledObjectLike } from "./audioZones";
 
@@ -229,7 +229,7 @@ describe("campus arcade cabinets (PRD 11)", () => {
 
   const ARCADE_GAME_SET = new Set<string>(ARCADE_GAMES);
 
-  it("places exactly three arcade interactables, each with a valid game id + label", () => {
+  it("places exactly one arcade interactable per cabinet game, each with a valid game id + label", () => {
     const arcades = objects("interactables").filter((o) => prop(o, "interactType") === "arcade");
     expect(arcades).toHaveLength(ARCADE_GAME_SET.size);
     const games = arcades.map((o) => prop(o, "game"));
@@ -284,9 +284,11 @@ describe("campus arcade hall (PRD 16)", () => {
   });
 
   it("relocates the cabinets together into the southern hall (well clear of the plaza)", () => {
-    const cabinets = objects("furniture").filter((o) => o.name.startsWith("f_arcade_"));
-    // One solid cabinet sprite per registered game (Arcade 2.0 added a third).
-    expect(cabinets.length).toBe(3);
+    const cabinets = objects("furniture").filter((o) =>
+      ARCADE_GAMES.some((g) => o.name === `f_arcade_${g}`)
+    );
+    // One solid cabinet sprite per registered game (Arcade 3.0: seven).
+    expect(cabinets.length).toBe(ARCADE_GAMES.length);
     for (const c of cabinets) {
       // Deep south of spawn (row 44 = 704px) — the cabinets moved out of the
       // old plaza cluster (~row 50) into the far-south hall (row 96 = 1536px).
@@ -309,11 +311,11 @@ describe("campus arcade hall (PRD 16)", () => {
     const zy = zone?.y ?? 0;
     const zx1 = zx + (zone?.width ?? 0);
     const zy1 = zy + (zone?.height ?? 0);
-    // Interior of the hall (cols 68-86, rows 95-107 → px 1088-1392, 1520-1728).
+    // Interior of the Arcade 3.0 hall (cols 68-104, rows 95-111 → px 1088-1680, 1520-1792).
     expect(zx).toBe(1088);
     expect(zy).toBe(1520);
-    expect(zx1).toBe(1392);
-    expect(zy1).toBe(1728);
+    expect(zx1).toBe(1680);
+    expect(zy1).toBe(1792);
     const encloses = (o: TiledObject) =>
       (o.x ?? 0) >= zx && (o.x ?? 0) <= zx1 && (o.y ?? 0) >= zy && (o.y ?? 0) <= zy1;
     for (const c of objects("furniture").filter((o) => o.name.startsWith("f_arcade_"))) {
@@ -347,7 +349,7 @@ describe("campus board-game tables (PRD 11 phase 2)", () => {
   }
 
   // Must match @metaverse/shared BOARD_TABLES exactly.
-  const EXPECTED: Record<string, string> = { "ttt-1": "tictactoe", "c4-1": "connect4" };
+  const EXPECTED: Record<string, string> = Object.fromEntries(BOARD_TABLES.map((t) => [t.id, t.game]));
 
   it("authors exactly two opposite seats per table with matching game + label", () => {
     const seats = objects("board_seats");
@@ -389,15 +391,15 @@ describe("campus board-game tables (PRD 11 phase 2)", () => {
     }
   });
 
-  it("relocates both board tables into the Game Arcade hall (PRD 22)", () => {
-    // Arcade hall interior: cols 68-86, rows 95-107 → px x 1088-1392, y 1520-1728.
+  it("keeps every board table inside the Game Arcade hall (PRD 22, Arcade 3.0)", () => {
+    // Arcade hall interior: cols 68-104, rows 95-111 → px x 1088-1680, y 1520-1792.
     const seats = objects("board_seats");
-    expect(seats).toHaveLength(4);
+    expect(seats).toHaveLength(BOARD_TABLES.length * 2);
     for (const s of seats) {
       expect(s.x ?? 0, `${s.name} inside arcade x`).toBeGreaterThan(1088);
-      expect(s.x ?? 0, `${s.name} inside arcade x`).toBeLessThan(1392);
+      expect(s.x ?? 0, `${s.name} inside arcade x`).toBeLessThan(1680);
       expect(s.y ?? 0, `${s.name} inside arcade y`).toBeGreaterThan(1520);
-      expect(s.y ?? 0, `${s.name} inside arcade y`).toBeLessThan(1728);
+      expect(s.y ?? 0, `${s.name} inside arcade y`).toBeLessThan(1792);
     }
   });
 });

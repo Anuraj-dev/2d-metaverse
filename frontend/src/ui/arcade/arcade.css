@@ -975,7 +975,7 @@
     0 0 14px rgba(255, 255, 255, 0.25);
 }
 .arc-btn--menu[aria-current="true"]::before {
-  content: "▶";
+  content: ">";
   margin-right: 4px;
 }
 
@@ -1039,7 +1039,7 @@
   box-shadow: 0 0 14px rgba(93, 242, 160, 0.55);
 }
 .arcade-snake-diff[aria-pressed="true"]::before {
-  content: "▶ ";
+  content: "> ";
 }
 
 /* --------------------------------------------------------------------------

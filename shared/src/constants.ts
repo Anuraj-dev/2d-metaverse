@@ -76,12 +76,15 @@ export function scoreGameForArcadeGame(game: ArcadeGame): ArcadeScoreGame {
  * frontend renders the board by looking the id up here. `maps.test.ts` cross-
  * checks the generated map against this list.
  */
-export const BOARD_TABLE_IDS = ["ttt-1", "c4-1"] as const;
+export const BOARD_TABLE_IDS = ["ttt-1", "c4-1", "ttt-2", "c4-2"] as const;
 export type BoardTableId = (typeof BOARD_TABLE_IDS)[number];
 
 export const BOARD_TABLES: readonly { id: BoardTableId; game: BoardGame }[] = [
   { id: "ttt-1", game: "tictactoe" },
   { id: "c4-1", game: "connect4" },
+  // Arcade 3.0: a second block in the enlarged hall so more pairs play at once.
+  { id: "ttt-2", game: "tictactoe" },
+  { id: "c4-2", game: "connect4" },
 ];
 
 /** The board game a given table runs, or undefined for an unknown id. */
