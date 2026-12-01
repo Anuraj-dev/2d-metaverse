@@ -41,10 +41,14 @@ describe("createArcadeInput", () => {
     input.state.pressed.add("a");
     input.state.held.add("left");
     input.state.taps = 2;
+    input.state.tap = { x: 10, y: 20 };
     const edges = input.drain();
     expect([...edges.pressed]).toEqual(["a"]);
     expect(edges.taps).toBe(2);
-    expect(input.drain().pressed.size).toBe(0);
+    expect(edges.tap).toEqual({ x: 10, y: 20 });
+    const again = input.drain();
+    expect(again.pressed.size).toBe(0);
+    expect(again.tap).toBeNull();
     expect(input.state.held.has("left")).toBe(true);
   });
 });

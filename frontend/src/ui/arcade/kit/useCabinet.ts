@@ -51,7 +51,7 @@ export interface CabinetOptions<S, E> {
   readonly step: (
     state: S,
     input: ArcadeInputState,
-    edges: { pressed: ReadonlySet<ArcadeButton>; taps: number }
+    edges: { pressed: ReadonlySet<ArcadeButton>; taps: number; tap: { x: number; y: number } | null }
   ) => { state: S; events: readonly E[] };
   readonly onEvent: (event: E, fx: CabinetFx, state: S) => void;
   readonly score: (state: S) => number;

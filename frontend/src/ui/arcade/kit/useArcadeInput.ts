@@ -11,12 +11,18 @@ export interface ArcadeInputState {
   readonly pressed: Set<ArcadeButton>;
   pointer: { x: number; y: number; inside: boolean; down: boolean };
   taps: number;
+  /**
+   * Logical position of the latest tap/click since the last drain, captured AT
+   * pointerdown: a touch pointer fires `pointerleave` right after it lifts, so
+   * `pointer.inside` can already be false by the next fixed step.
+   */
+  tap: { x: number; y: number } | null;
 }
 
 export interface ArcadeInput {
   readonly state: ArcadeInputState;
   /** Take (and clear) the edge-triggered presses + taps since the last drain. */
-  drain(): { pressed: ReadonlySet<ArcadeButton>; taps: number };
+  drain(): { pressed: ReadonlySet<ArcadeButton>; taps: number; tap: { x: number; y: number } | null };
 }
 
 /**
@@ -45,15 +51,17 @@ export function createArcadeInput(logicalW: number, logicalH: number): ArcadeInp
     pressed: new Set(),
     pointer: { x: logicalW / 2, y: logicalH / 2, inside: false, down: false },
     taps: 0,
+    tap: null,
   };
   return {
     state,
     drain() {
       const pressed = new Set(state.pressed);
-      const taps = state.taps;
+      const { taps, tap } = state;
       state.pressed.clear();
       state.taps = 0;
-      return { pressed, taps };
+      state.tap = null;
+      return { pressed, taps, tap };
     },
   };
 }
@@ -80,6 +88,7 @@ export function useArcadeInput(
       state.held.clear();
       state.pressed.clear();
       state.taps = 0;
+      state.tap = null;
       state.pointer.down = false;
     }
   }, [paused]);
@@ -131,6 +140,7 @@ export function useArcadeInput(
       }
       state.pointer.down = true;
       state.taps += 1;
+      if (state.pointer.inside) state.tap = { x: state.pointer.x, y: state.pointer.y };
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch {

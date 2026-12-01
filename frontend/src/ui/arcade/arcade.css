@@ -1086,7 +1086,17 @@
   }
   .arcade-marquee-sign {
     align-items: flex-start;
-    padding-left: var(--arc-s4);
+    padding-left: var(--arc-s3);
+    /* Keep the sign clear of the tool buttons on the right. */
+    right: 196px;
+  }
+  .arcade-marquee-title {
+    font-size: 0.62rem;
+    white-space: normal;
+    line-height: 1.5;
+  }
+  .arcade-marquee-genre {
+    font-size: 0.4rem;
   }
   .arcade-sound .arcade-vol,
   .arcade-deck-hw,

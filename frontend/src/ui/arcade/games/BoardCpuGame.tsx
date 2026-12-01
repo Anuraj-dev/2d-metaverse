@@ -354,7 +354,7 @@ export function BoardCpuGame({
         dx,
         dy,
         confirm: edges.pressed.has("a") || (game === "connect4" && edges.pressed.has("down")),
-        pick: edges.taps > 0 ? at : null,
+        pick: edges.tap ? pickAt(game, l, edges.tap.x, edges.tap.y) : null,
         hover: moved ? at : null,
       });
     },
