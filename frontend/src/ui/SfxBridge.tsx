@@ -36,8 +36,8 @@ export default function SfxBridge() {
     offs.push(net.on("player-left", () => playSfx("leave")));
 
     // Event → sound, straight from the pure mapping table. The payload only
-    // ever feeds the pure `cueRate` decision (tier-pitched cues like the
-    // merge-drop fusion chime) — the bridge itself decides nothing.
+    // ever feeds the pure `cueRate` decision (step-pitched cues like the
+    // arcade combo chime) — the bridge itself decides nothing.
     for (const [event, cue] of Object.entries(EVENT_SOUNDS)) {
       offs.push(
         bus.on(event, (payload: unknown) =>

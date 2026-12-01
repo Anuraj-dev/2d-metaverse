@@ -70,6 +70,7 @@ describe("arcade score namespaces", () => {
   it("keeps the cabinet id stable while versioning Snake scores", () => {
     expect(scoreGameForArcadeGame("snake")).toBe("snake-v2");
     expect(scoreGameForArcadeGame("flappy")).toBe("flappy");
-    expect(scoreGameForArcadeGame("merge-drop")).toBe("merge-drop");
+    expect(scoreGameForArcadeGame("brick-blitz")).toBe("brick-blitz");
+    expect(scoreGameForArcadeGame("c4-cpu")).toBe("c4-cpu");
   });
 });

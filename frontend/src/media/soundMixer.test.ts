@@ -7,7 +7,8 @@ import {
   duckStep,
   cueForEvent,
   cueRate,
-  mergePitchRate,
+  chimePitchRate,
+  CHIME_MAX_STEP,
   PITCH_MIN,
   PITCH_MAX,
   EVENT_SOUNDS,
@@ -207,41 +208,56 @@ describe("cueForEvent", () => {
       expect(["music", "sfx", "ambient", "arcade"]).toContain(cue.channel);
     }
   });
-  it("maps the merge-drop cabinet's domain events onto the arcade channel", () => {
-    expect(cueForEvent("arcade-drop")).toEqual({ clip: "door_close", channel: "arcade" });
-    expect(cueForEvent("arcade-merge")).toEqual({ clip: "arcade_merge", channel: "arcade" });
-    expect(cueForEvent("arcade-nova")).toEqual({ clip: "arcade_nova", channel: "arcade" });
+  it("maps the shared arcade vocabulary onto the arcade channel", () => {
+    for (const [event, clip] of [
+      ["arcade-chime", "arcade_chime"],
+      ["arcade-fanfare", "arcade_fanfare"],
+      ["arcade-bounce", "arcade_bounce"],
+      ["arcade-zap", "arcade_zap"],
+      ["arcade-boom", "arcade_boom"],
+      ["arcade-powerup", "arcade_powerup"],
+      ["arcade-select", "arcade_select"],
+      ["arcade-coin", "arcade_coin"],
+    ] as const) {
+      expect(cueForEvent(event)).toEqual({ clip, channel: "arcade" });
+    }
+  });
+  it("no longer maps the retired merge-drop events", () => {
+    expect(cueForEvent("arcade-merge")).toBeNull();
+    expect(cueForEvent("arcade-nova")).toBeNull();
+    expect(cueForEvent("arcade-drop")).toBeNull();
   });
 });
 
-describe("mergePitchRate / cueRate (tier-pitched merge chime)", () => {
-  it("climbs monotonically with the tier", () => {
-    for (let tier = 1; tier < 10; tier++) {
-      expect(mergePitchRate(tier)).toBeGreaterThan(mergePitchRate(tier - 1));
+describe("chimePitchRate / cueRate (step-pitched chime)", () => {
+  it("climbs monotonically with the step up to the cap", () => {
+    for (let step = 1; step <= CHIME_MAX_STEP; step++) {
+      expect(chimePitchRate(step)).toBeGreaterThan(chimePitchRate(step - 1));
     }
+    expect(chimePitchRate(CHIME_MAX_STEP + 5)).toBe(chimePitchRate(CHIME_MAX_STEP));
   });
   it("stays inside the playable rate window at both extremes", () => {
-    for (const tier of [-100, 0, 5, 9, 10_000]) {
-      expect(mergePitchRate(tier)).toBeGreaterThanOrEqual(PITCH_MIN);
-      expect(mergePitchRate(tier)).toBeLessThanOrEqual(PITCH_MAX);
+    for (const step of [-100, 0, 5, 9, 10_000]) {
+      expect(chimePitchRate(step)).toBeGreaterThanOrEqual(PITCH_MIN);
+      expect(chimePitchRate(step)).toBeLessThanOrEqual(PITCH_MAX);
     }
   });
   it("leaves every other event unpitched", () => {
     expect(cueRate("arcade-point", undefined)).toBe(1);
-    expect(cueRate("door-open", { tier: 9 })).toBe(1);
+    expect(cueRate("door-open", { step: 9 })).toBe(1);
     expect(cueRate("open-arcade", null)).toBe(1);
   });
-  it("reads the tier off the merge payload", () => {
-    expect(cueRate("arcade-merge", { tier: 4 })).toBe(mergePitchRate(4));
-    expect(cueRate("arcade-merge", { tier: 9 })).toBe(mergePitchRate(9));
+  it("reads the step off the chime payload", () => {
+    expect(cueRate("arcade-chime", { step: 4 })).toBe(chimePitchRate(4));
+    expect(cueRate("arcade-chime", { step: 9 })).toBe(chimePitchRate(9));
   });
   it("falls back to the base rate for a missing or malformed payload", () => {
-    const base = mergePitchRate(0);
-    expect(cueRate("arcade-merge", undefined)).toBe(base);
-    expect(cueRate("arcade-merge", null)).toBe(base);
-    expect(cueRate("arcade-merge", {})).toBe(base);
-    expect(cueRate("arcade-merge", { tier: "nine" })).toBe(base);
-    expect(cueRate("arcade-merge", { tier: Number.NaN })).toBe(base);
+    const base = chimePitchRate(0);
+    expect(cueRate("arcade-chime", undefined)).toBe(base);
+    expect(cueRate("arcade-chime", null)).toBe(base);
+    expect(cueRate("arcade-chime", {})).toBe(base);
+    expect(cueRate("arcade-chime", { step: "nine" })).toBe(base);
+    expect(cueRate("arcade-chime", { step: Number.NaN })).toBe(base);
   });
 });
 

@@ -33,8 +33,9 @@ vi.mock("./SnakeGame", async (importOriginal) => {
   return { default: SnakeGameSwitch };
 });
 
-import ArcadeOverlay from "./ArcadeOverlay";
-import { TERMINAL_HOLD_MS } from "./terminalHold";
+import ArcadeOverlay, { type ArcadeOverlayProps } from "./ArcadeOverlay";
+import { ARCADE_CABINETS } from "./registry";
+import { ARCADE_GAMES } from "@metaverse/shared";
 import { bus } from "../../game/eventBus";
 import { getSettings, setSettings } from "../settings";
 import type { ArcadeGameProps } from "./gameTypes";
@@ -53,8 +54,26 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+
+/**
+ * Render the overlay and let its lazily-loaded game chunk resolve (the
+ * registry's `load()` is the same dynamic import React.lazy awaits).
+ */
+async function mount(props: ArcadeOverlayProps) {
+  const r = render(<ArcadeOverlay {...props} />);
+  await act(async () => {
+    await ARCADE_CABINETS[props.game].load();
+  });
+  return r;
+}
+
+/** PRESS START: leave the attract screen. */
+function start() {
+  fireEvent.keyDown(window, { key: "Enter" });
+}
+
 /** Panels stay mounted for their exit animation — openness is an attribute. */
-function panelOpen(name: "pause" | "over" | "auto"): boolean {
+function panelOpen(name: "pause" | "over" | "auto" | "attract"): boolean {
   return document.querySelector(`[data-panel="${name}"]`)?.getAttribute("data-open") === "true";
 }
 
@@ -128,7 +147,7 @@ describe("ArcadeOverlay leaderboard", () => {
       ],
       best: 17,
     } satisfies ArcadeLeaderboard);
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
     await screen.findByText("ada");
     expect(document.querySelectorAll(".arcade-row--me")).toHaveLength(1);
     expect(screen.getByText("you").closest(".arcade-row")?.textContent).toContain("me");
@@ -140,21 +159,22 @@ describe("ArcadeOverlay leaderboard", () => {
       top: [],
       best: null,
     } satisfies ArcadeLeaderboard);
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
     expect(await screen.findByText(/No scores yet/)).toBeTruthy();
   });
 
   it("shows a failure state when the fetch rejects", async () => {
     net.fetchLeaderboard.mockRejectedValue(new Error("offline"));
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
     expect(await screen.findByText("Scores unavailable")).toBeTruthy();
   });
 });
 
 describe("ArcadeOverlay pause menu", () => {
-  it("Escape pauses with Resume focused; Escape again resumes", () => {
+  it("Escape pauses with Resume focused; Escape again resumes", async () => {
     const onClose = vi.fn();
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={onClose} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: onClose });
+    start();
     expect(panelOpen("pause")).toBe(false);
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -167,10 +187,11 @@ describe("ArcadeOverlay pause menu", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("arrow to Quit + Enter closes the overlay", () => {
+  it("arrow to Quit + Enter closes the overlay", async () => {
     vi.useFakeTimers();
     const onClose = vi.fn();
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={onClose} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: onClose });
+    start();
 
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.keyDown(window, { key: "ArrowDown" });
@@ -187,16 +208,18 @@ describe("ArcadeOverlay pause menu", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("wraps the selection with ArrowUp", () => {
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+  it("wraps the selection with ArrowUp", async () => {
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.keyDown(window, { key: "ArrowUp" });
     expect(document.activeElement).toBe(menuItem("Quit"));
   });
 
-  it("Restart resets the run and leaves the overlay open", () => {
+  it("Restart resets the run and leaves the overlay open", async () => {
     const onClose = vi.fn();
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={onClose} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: onClose });
+    start();
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.click(menuItem("Restart"));
     expect(panelOpen("pause")).toBe(false);
@@ -204,10 +227,11 @@ describe("ArcadeOverlay pause menu", () => {
     expect(document.querySelector(".arcade-scorenum")?.textContent).toBe("0");
   });
 
-  it("the header Quit button opens the menu with Quit selected", () => {
+  it("the header Quit button opens the menu with Quit selected", async () => {
     vi.useFakeTimers();
     const onClose = vi.fn();
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={onClose} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: onClose });
+    start();
     fireEvent.click(screen.getByLabelText("Quit arcade"));
     expect(panelOpen("pause")).toBe(true);
     expect(document.activeElement).toBe(menuItem("Quit"));
@@ -219,8 +243,9 @@ describe("ArcadeOverlay pause menu", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("hover moves the selection", () => {
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+  it("hover moves the selection", async () => {
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.pointerEnter(menuItem("Restart"));
     expect(document.activeElement).toBe(menuItem("Restart"));
@@ -230,7 +255,8 @@ describe("ArcadeOverlay pause menu", () => {
 describe("ArcadeOverlay fullscreen", () => {
   it("never takes fullscreen on open; the header toggle does, without pausing", async () => {
     const fs = stubFullscreen();
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
     expect(fs.request).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -256,7 +282,8 @@ describe("ArcadeOverlay fullscreen", () => {
     fs.request.mockImplementationOnce(() => {
       throw new Error("fullscreen denied");
     });
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
 
     const toggle = screen.getByLabelText("Enter fullscreen");
     await act(async () => {
@@ -272,7 +299,8 @@ describe("ArcadeOverlay fullscreen", () => {
   // sees the keydown — the resulting fullscreen exit must pause instead.
   it("pauses when fullscreen is exited behind our back, and Resume takes it back", async () => {
     const fs = stubFullscreen();
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
     await act(async () => {
       fireEvent.click(screen.getByLabelText("Enter fullscreen"));
     });
@@ -294,7 +322,8 @@ describe("ArcadeOverlay fullscreen", () => {
 
   it("Resume after a plain Escape pause does not request fullscreen", async () => {
     const fs = stubFullscreen();
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
     fireEvent.keyDown(window, { key: "Escape" });
     await act(async () => {
       fireEvent.click(menuItem("Resume"));
@@ -309,7 +338,8 @@ describe("ArcadeOverlay fullscreen", () => {
     vi.useFakeTimers();
     const fs = stubFullscreen();
     const onClose = vi.fn();
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={onClose} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: onClose });
+    start();
     await fs.set(true);
 
     fireEvent.click(screen.getByLabelText("Quit arcade"));
@@ -325,8 +355,9 @@ describe("ArcadeOverlay fullscreen", () => {
 });
 
 describe("ArcadeOverlay auto-pause", () => {
-  it("blur pauses without a menu, refocus resumes", () => {
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+  it("blur pauses without a menu, refocus resumes", async () => {
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
     fireEvent.blur(window);
     expect(panelOpen("auto")).toBe(true);
     expect(panelOpen("pause")).toBe(false);
@@ -335,16 +366,18 @@ describe("ArcadeOverlay auto-pause", () => {
     expect(panelOpen("auto")).toBe(false);
   });
 
-  it("Escape is inert while auto-paused", () => {
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+  it("Escape is inert while auto-paused", async () => {
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
     fireEvent.blur(window);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(panelOpen("pause")).toBe(false);
     expect(panelOpen("auto")).toBe(true);
   });
 
-  it("clicking the scrim resumes", () => {
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+  it("clicking the scrim resumes", async () => {
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
     fireEvent.blur(window);
     const scrim = document.querySelector('[data-panel="auto"]');
     if (!(scrim instanceof HTMLElement)) throw new Error("auto-pause scrim missing");
@@ -360,7 +393,8 @@ describe("ArcadeOverlay run lifecycle", () => {
     net.submitScore.mockResolvedValue({ ...board, best: 21, newBest: true });
     const bestEvents: number[] = [];
     const off = bus.on("arcade-best", () => bestEvents.push(1));
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
+    start();
 
     fireEvent.click(screen.getByTestId("stub-game-over"));
     expect(net.submitScore).toHaveBeenCalledWith("snake", 21);
@@ -371,7 +405,7 @@ describe("ArcadeOverlay run lifecycle", () => {
     });
     expect(bestEvents).toHaveLength(1);
     act(() => {
-      vi.advanceTimersByTime(TERMINAL_HOLD_MS.snake - 1);
+      vi.advanceTimersByTime(ARCADE_CABINETS.snake.terminalHoldMs - 1);
     });
     expect(panelOpen("over")).toBe(false);
     act(() => {
@@ -382,12 +416,13 @@ describe("ArcadeOverlay run lifecycle", () => {
     off();
   });
 
-  it("shows the terminal card immediately when reduced motion is enabled", () => {
+  it("shows the terminal card immediately when reduced motion is enabled", async () => {
     vi.useFakeTimers();
     snakeCtl.stub = true;
     setSettings({ reducedMotion: "on" });
     try {
-      render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+      await mount({ game: "snake", label: "Snake", onClose: () => {} });
+      start();
       fireEvent.click(screen.getByTestId("stub-game-over"));
       expect(panelOpen("over")).toBe(false);
       act(() => {
@@ -406,11 +441,12 @@ describe("ArcadeOverlay run lifecycle", () => {
     net.submitScore.mockReturnValue(pending.promise);
     const bestEvents: number[] = [];
     const off = bus.on("arcade-best", () => bestEvents.push(1));
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
+    start();
 
     fireEvent.click(screen.getByTestId("stub-game-over"));
     act(() => {
-      vi.advanceTimersByTime(TERMINAL_HOLD_MS.snake);
+      vi.advanceTimersByTime(ARCADE_CABINETS.snake.terminalHoldMs);
     });
     fireEvent.click(screen.getByRole("button", { name: "Play again" }));
     await act(async () => {
@@ -424,7 +460,8 @@ describe("ArcadeOverlay run lifecycle", () => {
 
   it("submits the score and shows the game-over card; Play again restarts", async () => {
     vi.useFakeTimers();
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
+    start();
     // Snake sits in a difficulty menu until started — clicking a difficulty starts the run.
     fireEvent.click(screen.getByRole("button", { name: /normal/i }));
     // Heading right on the default board walks into the wall; the renderer
@@ -445,7 +482,8 @@ describe("ArcadeOverlay run lifecycle", () => {
   it("Escape on the game-over card quits", async () => {
     vi.useFakeTimers();
     const onClose = vi.fn();
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={onClose} />);
+    await mount({ game: "snake", label: "Snake", onClose: onClose });
+    start();
     fireEvent.click(screen.getByRole("button", { name: /normal/i }));
     await act(async () => {
       vi.advanceTimersByTime(10_000);
@@ -461,14 +499,15 @@ describe("ArcadeOverlay run lifecycle", () => {
 
   // Regression: the header Quit used to replace `over` with the pause menu,
   // whose Resume then set `playing` on a terminal game — dead screen.
-  it("header Quit on the game-over card closes directly, never the pause menu", () => {
+  it("header Quit on the game-over card closes directly, never the pause menu", async () => {
     vi.useFakeTimers();
     snakeCtl.stub = true;
     const onClose = vi.fn();
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={onClose} />);
+    await mount({ game: "snake", label: "Snake", onClose: onClose });
+    start();
     fireEvent.click(screen.getByTestId("stub-game-over"));
     act(() => {
-      vi.advanceTimersByTime(TERMINAL_HOLD_MS.snake);
+      vi.advanceTimersByTime(ARCADE_CABINETS.snake.terminalHoldMs);
     });
     expect(panelOpen("over")).toBe(true);
 
@@ -492,12 +531,13 @@ describe("ArcadeOverlay run lifecycle", () => {
         resolveBoard = res;
       })
     );
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
+    start();
     // Game over (score 21) lands before the leaderboard GET has resolved:
     // with no KNOWN previous best there must be no "New best!" claim.
     fireEvent.click(screen.getByTestId("stub-game-over"));
     act(() => {
-      vi.advanceTimersByTime(TERMINAL_HOLD_MS.snake);
+      vi.advanceTimersByTime(ARCADE_CABINETS.snake.terminalHoldMs);
     });
     expect(panelOpen("over")).toBe(true);
     expect(screen.queryByText("New best!")).toBeNull();
@@ -513,23 +553,25 @@ describe("ArcadeOverlay run lifecycle", () => {
   it("shows a new best only when the submit response says it is authoritative", async () => {
     snakeCtl.stub = true;
     net.submitScore.mockResolvedValue({ ...board, best: 21, newBest: true });
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
+    start();
     await screen.findByText("ada");
     vi.useFakeTimers();
     fireEvent.click(screen.getByTestId("stub-game-over"));
     await act(async () => {
       await Promise.resolve();
-      vi.advanceTimersByTime(TERMINAL_HOLD_MS.snake);
+      vi.advanceTimersByTime(ARCADE_CABINETS.snake.terminalHoldMs);
     });
     expect(screen.getByText("New best!")).toBeTruthy();
   });
 });
 
 describe("ArcadeOverlay paused input gating", () => {
-  it("flap input is ignored while paused (no run mutation or audio behind the scrim)", () => {
+  it("flap input is ignored while paused (no run mutation or audio behind the scrim)", async () => {
     const flaps: number[] = [];
     const off = bus.on("arcade-flap", () => flaps.push(1));
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
 
     // Sanity: input reaches the game while playing.
     fireEvent.keyDown(window, { key: " " });
@@ -556,21 +598,21 @@ describe("ArcadeOverlay chrome", () => {
   // Regression for the known focus trap: a lingering focused input (e.g. the
   // chat field) must not keep keyboard focus once the arcade opens,
   // or it would swallow the game's keys via the scene's isTyping guard.
-  it("takes keyboard focus away from a stale focused input on open", () => {
+  it("takes keyboard focus away from a stale focused input on open", async () => {
     const stale = document.createElement("input");
     document.body.appendChild(stale);
     stale.focus();
     expect(document.activeElement).toBe(stale);
 
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
     expect(document.activeElement).not.toBe(stale);
 
     stale.remove();
   });
 
-  it("toggles the arcade mute through the shared settings store", () => {
+  it("toggles the arcade mute through the shared settings store", async () => {
     setSettings({ muteArcade: false });
-    render(<ArcadeOverlay game="snake" label="Snake" onClose={() => {}} />);
+    await mount({ game: "snake", label: "Snake", onClose: () => {} });
     const muteBtn = screen.getByLabelText("Mute arcade sound");
     fireEvent.click(muteBtn);
     expect(getSettings().muteArcade).toBe(true);
@@ -578,9 +620,9 @@ describe("ArcadeOverlay chrome", () => {
     expect(screen.getByLabelText("Unmute arcade sound")).toBeTruthy();
   });
 
-  it("writes the arcade volume slider into settings (and unmutes)", () => {
+  it("writes the arcade volume slider into settings (and unmutes)", async () => {
     setSettings({ arcadeVolume: 0.5, muteArcade: true });
-    render(<ArcadeOverlay game="flappy" label="Flappy" onClose={() => {}} />);
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
     const slider = screen.getByLabelText("Arcade volume");
     fireEvent.change(slider, { target: { value: "20" } });
     expect(getSettings().arcadeVolume).toBeCloseTo(0.2);
@@ -588,21 +630,83 @@ describe("ArcadeOverlay chrome", () => {
   });
 });
 
-describe("ArcadeOverlay merge-drop registry", () => {
-  // Arcade 2.0: the merge-drop cabinet is registered like any other game — the
-  // overlay resolves it from the shared registry and its renderer mounts on a
-  // canvas, with its own leaderboard fetched for the same REST resource.
-  it("mounts the merge-drop cabinet from the shared registry", async () => {
-    net.fetchLeaderboard.mockResolvedValue({
-      game: "merge-drop",
-      top: [{ username: "ada", score: 42 }],
-      best: 17,
+describe("ArcadeOverlay attract screen", () => {
+  it("opens on the cabinet's title card with its how-to, game halted", async () => {
+    const flaps: number[] = [];
+    const off = bus.on("arcade-flap", () => flaps.push(1));
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    expect(panelOpen("attract")).toBe(true);
+    expect(screen.getByRole("button", { name: "Press start" })).toBeTruthy();
+    for (const line of ARCADE_CABINETS.flappy.howTo) expect(screen.getByText(line)).toBeTruthy();
+    // The game underneath is paused: a pointer flap does nothing yet.
+    const canvas = document.querySelector(".arcade-canvas--fill");
+    if (!(canvas instanceof HTMLElement)) throw new Error("flappy canvas missing");
+    fireEvent.pointerDown(canvas);
+    expect(flaps).toHaveLength(0);
+    off();
+  });
+
+  it("Enter starts the run with a coin-in sound", async () => {
+    const coins: number[] = [];
+    const off = bus.on("arcade-coin", () => coins.push(1));
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    start();
+    expect(panelOpen("attract")).toBe(false);
+    expect(coins).toHaveLength(1);
+    // A second Enter is game input now, not another coin.
+    start();
+    expect(coins).toHaveLength(1);
+    off();
+  });
+
+  it("clicking PRESS START starts the run", async () => {
+    await mount({ game: "flappy", label: "Flappy", onClose: () => {} });
+    fireEvent.click(screen.getByRole("button", { name: "Press start" }));
+    expect(panelOpen("attract")).toBe(false);
+  });
+
+  it("Escape on the title card leaves the cabinet", async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    await mount({ game: "flappy", label: "Flappy", onClose });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(panelOpen("pause")).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(200);
     });
-    render(<ArcadeOverlay game="merge-drop" label="Stellar Forge" onClose={() => {}} />);
-    expect(await screen.findByText("Your best")).toBeTruthy();
-    expect(screen.getByText("Your best").nextElementSibling?.textContent).toBe("17");
-    expect(net.fetchLeaderboard).toHaveBeenCalledWith("merge-drop");
-    expect(document.querySelector("canvas.arcade-canvas")).toBeTruthy();
-    expect(screen.getByLabelText("Stellar Forge arcade")).toBeTruthy();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("header Quit on the title card closes directly", async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    await mount({ game: "flappy", label: "Flappy", onClose });
+    fireEvent.click(screen.getByLabelText("Quit arcade"));
+    expect(panelOpen("pause")).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ArcadeOverlay registry", () => {
+  // Every cabinet in the shared ARCADE_GAMES tuple mounts from the registry:
+  // its marquee + control legend render and its (lazy) renderer mounts.
+  it.each(ARCADE_GAMES)("mounts the %s cabinet", async (game) => {
+    net.fetchLeaderboard.mockResolvedValue({ game, top: [{ username: "ada", score: 42 }], best: 17 });
+    const cabinet = ARCADE_CABINETS[game];
+    await mount({ game, label: cabinet.title, onClose: () => {} });
+    expect(await screen.findByText("ada")).toBeTruthy();
+    expect(net.fetchLeaderboard).toHaveBeenCalledWith(game);
+    expect(screen.getByLabelText(`${cabinet.title} arcade`)).toBeTruthy();
+    expect(document.querySelector("canvas")).toBeTruthy();
+    for (const c of cabinet.controls) expect(screen.getAllByText(c.action).length).toBeGreaterThan(0);
+    // Start it and let a few frames run without throwing.
+    start();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(panelOpen("attract")).toBe(false);
   });
 });

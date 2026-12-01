@@ -146,44 +146,46 @@ def encode(src: str, clip: str, quality: str = "3") -> None:
     print(f"  wrote {clip}.ogg ({os.path.getsize(dst)} bytes)")
 
 
+def blip(name: str, *segs: tuple[float, int], fade: float, peak: float = -3.0) -> str:
+    parts = []
+    for i, (dur, freq) in enumerate(segs):
+        p = os.path.join(TMP, f"{name}_s{i}.wav")
+        run(["sox", "-n", p, "synth", str(dur), "square", str(freq)])
+        parts.append(p)
+    joined = os.path.join(TMP, f"{name}_joined.wav")
+    run(["sox", *parts, joined])
+    out = os.path.join(TMP, f"{name}.wav")
+    run(["sox", joined, out, "fade", "h", "0.005", str(fade), "0.03", "gain", "-n", str(peak)])
+    return out
+
+def sweep(name: str, wave: str, f0: int, f1: int, dur: float, peak_db: float) -> str:
+    """One falling/rising voice, faded at both ends and peak-normalized."""
+    raw = os.path.join(TMP, f"{name}_raw.wav")
+    run(["sox", "-n", raw, "synth", str(dur), wave, f"{f0}:{f1}"])
+    return fx(raw, name, "fade", "h", "0.004", str(dur), str(dur * 0.7),
+              "gain", "-n", str(peak_db))
+
+def puff(name: str, cutoff: int, dur: float, peak_db: float) -> str:
+    """Lowpassed noise burst — the air behind a wingbeat / the crash body."""
+    raw = os.path.join(TMP, f"{name}_raw.wav")
+    run(["sox", "-n", raw, "synth", str(dur), "pinknoise"])
+    return fx(raw, name, "lowpass", str(cutoff), "fade", "h", "0.003", str(dur),
+              str(dur * 0.8), "gain", "-n", str(peak_db))
+
+
+
 def synth_arcade() -> None:
     """Synthesize the arcade cabinet blips (square-wave chiptune).
 
     Every meaningful beat gets its own cue. The common cabinet/score/death,
     near-miss, and best cues use the square-wave family; Flappy's frequently
     repeated wing/crash pair uses the softer sine/noise treatment from the
-    current arcade renderer. `arcade_merge` and `arcade_nova` belong to the
-    Stellar Forge merge-drop cabinet: the merge chime is deliberately short and
-    mid-register because the mixer REPITCHES it per tier
-    (soundMixer.mergePitchRate), so one clip covers the whole evolution ladder
-    instead of ten near-identical files.
+    current arcade renderer. `arcade_chime` (born as the retired merge-drop
+    cabinet's fusion chime) is deliberately short and mid-register because the
+    mixer REPITCHES it per combo step (soundMixer.chimePitchRate), so one clip
+    covers every cabinet's combo ladder instead of ten near-identical files;
+    `arcade_fanfare` is the level/wave-clear sting.
     """
-    def blip(name: str, *segs: tuple[float, int], fade: float, peak: float = -3.0) -> str:
-        parts = []
-        for i, (dur, freq) in enumerate(segs):
-            p = os.path.join(TMP, f"{name}_s{i}.wav")
-            run(["sox", "-n", p, "synth", str(dur), "square", str(freq)])
-            parts.append(p)
-        joined = os.path.join(TMP, f"{name}_joined.wav")
-        run(["sox", *parts, joined])
-        out = os.path.join(TMP, f"{name}.wav")
-        run(["sox", joined, out, "fade", "h", "0.005", str(fade), "0.03", "gain", "-n", str(peak)])
-        return out
-
-    def sweep(name: str, wave: str, f0: int, f1: int, dur: float, peak_db: float) -> str:
-        """One falling/rising voice, faded at both ends and peak-normalized."""
-        raw = os.path.join(TMP, f"{name}_raw.wav")
-        run(["sox", "-n", raw, "synth", str(dur), wave, f"{f0}:{f1}"])
-        return fx(raw, name, "fade", "h", "0.004", str(dur), str(dur * 0.7),
-                  "gain", "-n", str(peak_db))
-
-    def puff(name: str, cutoff: int, dur: float, peak_db: float) -> str:
-        """Lowpassed noise burst — the air behind a wingbeat / the crash body."""
-        raw = os.path.join(TMP, f"{name}_raw.wav")
-        run(["sox", "-n", raw, "synth", str(dur), "pinknoise"])
-        return fx(raw, name, "lowpass", str(cutoff), "fade", "h", "0.003", str(dur),
-                  str(dur * 0.8), "gain", "-n", str(peak_db))
-
     encode(blip("arcade_point", (0.09, 880), (0.05, 1180), fade=0.14), "arcade_point")
     # Near miss: a fast descending whip — a warning, so quiet and out of the way.
     encode(
@@ -197,12 +199,12 @@ def synth_arcade() -> None:
         blip("arcade_best", (0.08, 659), (0.08, 784), (0.08, 988), (0.20, 1319), fade=0.42),
         "arcade_best",
     )
-    # Stellar Forge merge chime (repitched per tier by soundMixer.mergePitchRate)
-    # and supernova fanfare.
-    encode(blip("arcade_merge", (0.045, 659), (0.075, 988), fade=0.13), "arcade_merge")
+    # Combo chime (repitched per step by soundMixer.chimePitchRate) and the
+    # level/wave-clear fanfare.
+    encode(blip("arcade_chime", (0.045, 659), (0.075, 988), fade=0.13), "arcade_chime")
     encode(
-        blip("arcade_nova", (0.08, 392), (0.07, 523), (0.07, 784), (0.09, 1046), (0.26, 1568), fade=0.62),
-        "arcade_nova",
+        blip("arcade_fanfare", (0.08, 392), (0.07, 523), (0.07, 784), (0.09, 1046), (0.26, 1568), fade=0.62),
+        "arcade_fanfare",
     )
 
     # Wingbeat: a short downward blip with a breath of air under it. Quiet by
@@ -214,6 +216,30 @@ def synth_arcade() -> None:
     encode(mix("arcade_hit",
                (sweep("hit_tone", "sine", 200, 52, 0.26, -5), 0.0),
                (puff("hit_body", 420, 0.14, -11), 0.0)), "arcade_hit")
+
+
+def synth_arcade3() -> None:
+    """Arcade 3.0 shared cabinet vocabulary (project-original chiptune).
+
+    Six short cues every cabinet shares through the mixer's event table, so a
+    new game reuses them instead of shipping its own near-duplicates:
+      arcade_bounce   ball/paddle/wall contact — a soft, very short square tick
+      arcade_zap      player shot — a quiet falling square chirp (fires often)
+      arcade_boom     enemy/brick destruction — filtered noise burst + low drop
+      arcade_powerup  pickup — fast rising four-note arpeggio
+      arcade_select   cursor move / CPU move — a dry two-sample click
+      arcade_coin     PRESS START — the classic two-note coin-in
+    Same square/noise family and peak targets as synth_arcade (no pack needed).
+    """
+    encode(blip("arcade_bounce", (0.022, 1046), (0.018, 784), fade=0.05, peak=-11.0), "arcade_bounce")
+    encode(sweep("arcade_zap", "square", 1760, 440, 0.09, -16.0), "arcade_zap")
+    encode(mix("arcade_boom",
+               (puff("boom_body", 1800, 0.32, -6), 0.0),
+               (sweep("boom_tone", "square", 220, 40, 0.22, -13), 0.0)), "arcade_boom")
+    encode(blip("arcade_powerup", (0.05, 523), (0.05, 659), (0.05, 784), (0.12, 1046),
+                fade=0.2, peak=-6.0), "arcade_powerup")
+    encode(blip("arcade_select", (0.018, 1568), fade=0.03, peak=-14.0), "arcade_select")
+    encode(blip("arcade_coin", (0.06, 988), (0.22, 1319), fade=0.24, peak=-5.0), "arcade_coin")
 
 
 def curate_board() -> None:
@@ -579,6 +605,7 @@ def main() -> None:
     # recorded cozy foley above (a cozy pack has no arcade beeps to cut). Kept
     # short, peak-normalized, and mixed low by the sfx channel like every cue.
     synth_arcade()
+    synth_arcade3()
 
     # ── Board tables: wooden foley + distinct win/lose/draw outcomes ────────
     # NOT arcade blips — a plaza board game is recorded foley, and the outcome
@@ -610,6 +637,7 @@ def main() -> None:
 # Individually runnable steps for `--only` (see the module docstring).
 STEPS = {
     "arcade": synth_arcade,
+    "arcade3": synth_arcade3,
     "board": lambda: curate_board_sounds(decode_stems()),
     "portal": curate_portal_transitions,
     "music": curate_music_pool,

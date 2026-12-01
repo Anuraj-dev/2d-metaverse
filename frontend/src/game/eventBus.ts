@@ -21,9 +21,14 @@ export type ArcadeBusEvent =
   | "arcade-milestone"
   | "arcade-highscore"
   | "arcade-snake-over"
-  | "arcade-drop"
-  | "arcade-merge"
-  | "arcade-nova";
+  | "arcade-chime"
+  | "arcade-fanfare"
+  | "arcade-bounce"
+  | "arcade-zap"
+  | "arcade-boom"
+  | "arcade-powerup"
+  | "arcade-select"
+  | "arcade-coin";
 
 class EventBus {
   // Stored loosely (handlers carry their own payload type); on()/emit() are the typed surface.
@@ -54,12 +59,13 @@ class EventBus {
  *  'board-lose' | 'board-draw'
  *  Arcade (see ArcadeBusEvent): 'open-arcade' | 'close-arcade' | 'arcade-point' | 'arcade-over' |
  *  'arcade-flap' | 'arcade-hit' | 'arcade-eat' | 'arcade-bonus' | 'arcade-milestone' |
- *  'arcade-highscore' | 'arcade-snake-over' | 'arcade-drop' | 'arcade-merge' | 'arcade-nova' (sound mixer maps these; games stay audio-agnostic)
+ *  'arcade-highscore' | 'arcade-snake-over' | 'arcade-chime'{step} | 'arcade-fanfare' | 'arcade-bounce' |
+ *  'arcade-zap' | 'arcade-boom' | 'arcade-powerup' | 'arcade-select' | 'arcade-coin' (sound mixer maps these; games stay audio-agnostic)
  *  Meeting (PRD 10): the server meeting-lifecycle events are mirrored here by the
  *  app shell, incl. 'meeting-chat'{roomId,id,name,text} (participant-scoped chat).
  *  UI -> Game: 'do-sit' | 'do-stand' | 'locate'{id} | 'move-axis'{x,y} | 'do-interact'
  *  Arcade (PRD 11 / issue #163): 'open-arcade'{game,label} | 'arcade-eat' | 'arcade-point' |
- *  'arcade-near' | 'arcade-flap' | 'arcade-over' | 'arcade-best' | 'arcade-drop' | 'arcade-merge' | 'arcade-nova' — domain events only; the
+ *  'arcade-near' | 'arcade-flap' | 'arcade-over' | 'arcade-best' | 'arcade-chime' | 'arcade-fanfare' | … — domain events only; the
  *  sound mixer's event->clip table decides what (if anything) they sound like.
  *  UI <-> UI: 'chat-visibility'{open} | 'focus-chat' |
  *  Global control bar (PRD 20): 'mic-toggle'{on} | 'cam-toggle'{on} (sound mixer blip)

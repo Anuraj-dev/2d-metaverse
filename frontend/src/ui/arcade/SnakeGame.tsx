@@ -471,8 +471,8 @@ export default function SnakeGame({
         alignItems: "center",
         justifyContent: "center",
         overflow: "hidden",
-        // Letterbox around the sub-cell remainder (original page backdrop).
-        background: "#e6e6e6",
+        // Letterbox around the sub-cell remainder: the cabinet's dark CRT glass.
+        background: "#05120c",
       }}
     >
       <canvas
@@ -491,67 +491,22 @@ export default function SnakeGame({
         }}
       />
       {phase === "menu" && (
-        <div
-          role="group"
-          aria-label="Snake difficulty"
-          style={{
-            position: "absolute",
-            inset: 0,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            background: "rgba(0, 0, 0, 0.85)",
-          }}
-        >
-          <div
-            style={{
-              background: "#fff",
-              borderRadius: "8px",
-              padding: "30px",
-              width: "80%",
-              maxWidth: "400px",
-              textAlign: "center",
-              boxShadow: "0 5px 20px rgba(0, 0, 0, 0.3)",
-              fontFamily: "Arial, sans-serif",
-            }}
-          >
-            <h2
-              style={{
-                margin: "0 0 20px",
-                color: "#333",
-                fontSize: "28px",
-                borderBottom: "2px solid #eee",
-                paddingBottom: "10px",
-              }}
-            >
-              Snake
-            </h2>
+        <div role="group" aria-label="Snake difficulty" className="arcade-snake-menu">
+          <div className="arcade-snake-menu-card">
+            <h2 className="arcade-snake-menu-title">Snake</h2>
+            <p className="arcade-snake-menu-sub">Select speed</p>
             {DIFFICULTIES.map((d) => {
               const selected = d === difficulty;
               return (
                 <button
                   key={d}
                   type="button"
+                  className="arcade-snake-diff"
                   aria-pressed={selected}
                   onClick={() => startRun(d)}
                   onMouseEnter={() => {
                     if (pausedRef.current) return;
                     setDifficulty(d);
-                  }}
-                  style={{
-                    display: "block",
-                    width: "100%",
-                    margin: "10px 0",
-                    padding: "15px",
-                    fontSize: "18px",
-                    fontFamily: "inherit",
-                    background: selected ? "#0b7dda" : "#2196f3",
-                    color: "#fff",
-                    border: selected ? "2px solid #fff" : "2px solid transparent",
-                    boxShadow: selected ? "0 0 0 2px #0b7dda" : "none",
-                    borderRadius: "5px",
-                    cursor: "pointer",
-                    textTransform: "capitalize",
                   }}
                 >
                   {d}

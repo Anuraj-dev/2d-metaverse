@@ -53,9 +53,15 @@ const CLIPS = [
   "arcade_snake_over",
   "arcade_highscore",
   "arcade_milestone",
-  // Arcade 2.0 Stellar Forge merge-drop cabinet.
-  "arcade_merge",
-  "arcade_nova",
+  // Arcade 3.0 shared cabinet vocabulary (scripts/curate_audio.py → synth_arcade3).
+  "arcade_chime",
+  "arcade_fanfare",
+  "arcade_bounce",
+  "arcade_zap",
+  "arcade_boom",
+  "arcade_powerup",
+  "arcade_select",
+  "arcade_coin",
   // Board tables: wooden near/far place + win/lose/draw + rejection thud.
   "board_place",
   "board_place_far",
@@ -95,7 +101,7 @@ export function preloadSfx(): void {
  * toggle; everything else obeys the channel gain (which folds in master mute +
  * per-channel mute). Cloned per call so rapid repeats overlap. `rate` is an
  * optional playback rate (the mixer's `cueRate` decides it — e.g. the merge
- * chime climbs with the tier); the value is clamped by the mixer, not here.
+ * chime climbs with the combo step); the value is clamped by the mixer, not here.
  */
 export function playCue(
   clip: string,
@@ -109,7 +115,7 @@ export function playCue(
   node.volume = vol;
   if (opts.rate !== undefined && opts.rate !== 1) {
     // Browsers default `preservesPitch` to true, which time-stretches instead of
-    // transposing — the opposite of what a tier-pitched cue wants.
+    // transposing — the opposite of what a step-pitched cue wants.
     node.preservesPitch = false;
     node.playbackRate = opts.rate;
   }

@@ -246,12 +246,19 @@ export const EVENT_SOUNDS: Readonly<Record<string, SoundCue>> = {
   "arcade-milestone": { clip: "arcade_milestone", channel: "arcade" },
   "arcade-highscore": { clip: "arcade_highscore", channel: "arcade" },
   "arcade-snake-over": { clip: "arcade_snake_over", channel: "arcade" },
-  // Merge-drop cabinet (Arcade 2.0): the release is a soft tactile click (reused
-  // door clip — no filler), a fusion is the crystalline merge chime PITCHED BY
-  // TIER (see `cueRate` below), and a supernova gets its own celebratory sweep.
-  "arcade-drop": { clip: "door_close", channel: "arcade" },
-  "arcade-merge": { clip: "arcade_merge", channel: "arcade" },
-  "arcade-nova": { clip: "arcade_nova", channel: "arcade" },
+  // Shared arcade vocabulary (Arcade 3.0). Every cabinet reuses the same
+  // handful of chiptune cues instead of shipping per-game near-duplicates:
+  // `arcade-chime` is ONE clip repitched by its combo step (see `cueRate`), so a
+  // brick chain, a perfect stack streak or a shooter multiplier all read as a
+  // rising arpeggio; the fanfare marks a cleared level / wave / CPU win.
+  "arcade-chime": { clip: "arcade_chime", channel: "arcade" },
+  "arcade-fanfare": { clip: "arcade_fanfare", channel: "arcade" },
+  "arcade-bounce": { clip: "arcade_bounce", channel: "arcade" },
+  "arcade-zap": { clip: "arcade_zap", channel: "arcade" },
+  "arcade-boom": { clip: "arcade_boom", channel: "arcade" },
+  "arcade-powerup": { clip: "arcade_powerup", channel: "arcade" },
+  "arcade-select": { clip: "arcade_select", channel: "arcade" },
+  "arcade-coin": { clip: "arcade_coin", channel: "arcade" },
   // Board-game tables (PRD 11 phase 2). Wooden foley + per-viewer outcomes via
   // pure `game/boardSound.ts`. The game stays audio-agnostic.
   "board-sat": { clip: "sit", channel: "sfx" },
@@ -296,37 +303,39 @@ export function cueForEvent(event: string): SoundCue | null {
   return EVENT_SOUNDS[event] ?? null;
 }
 
-// ── Tier-pitched cues ────────────────────────────────────────────────────────
+// ── Step-pitched cues ────────────────────────────────────────────────────────
 //
-// One clip, played faster the higher the rung reached, so a merge chain reads
+// One clip, played faster the higher the combo step reached, so a chain reads
 // as a rising arpeggio without shipping ten near-identical files (fewer, better
-// clips). The game stays audio-agnostic: it emits `arcade-merge` with the tier
-// it produced; deciding the pitch is a mixer decision, made here and applied by
-// the HTMLAudio glue.
+// clips). Games stay audio-agnostic: they emit `arcade-chime` with the step
+// they reached; deciding the pitch is a mixer decision, made here and applied
+// by the HTMLAudio glue.
 
-export const MERGE_PITCH_BASE = 0.82;
-export const MERGE_PITCH_PER_TIER = 0.09;
+export const CHIME_PITCH_BASE = 0.82;
+export const CHIME_PITCH_PER_STEP = 0.09;
+/** Steps beyond this stop climbing (keeps long combos musical, not shrill). */
+export const CHIME_MAX_STEP = 14;
 /** HTMLAudio playbackRate bounds we are willing to ask for. */
 export const PITCH_MIN = 0.5;
 export const PITCH_MAX = 4;
 
-/** Playback rate for a merge that produced `tier` (0-based rung index). */
-export function mergePitchRate(tier: number): number {
-  const rung = Math.max(0, Math.floor(tier));
-  const rate = MERGE_PITCH_BASE + MERGE_PITCH_PER_TIER * rung;
+/** Playback rate for a chime at combo `step` (0-based). */
+export function chimePitchRate(step: number): number {
+  const rung = Math.min(CHIME_MAX_STEP, Math.max(0, Math.floor(step)));
+  const rate = CHIME_PITCH_BASE + CHIME_PITCH_PER_STEP * rung;
   return Math.max(PITCH_MIN, Math.min(PITCH_MAX, rate));
 }
 
 /**
  * Playback rate for one bus event + payload. Everything is 1 (unpitched) except
- * the merge chime, which climbs with the tier. Pure and total: an unknown or
- * malformed payload falls back to the unpitched rate.
+ * the chime, which climbs with the step. Pure and total: an unknown or
+ * malformed payload falls back to the base rate.
  */
 export function cueRate(event: string, payload: unknown): number {
-  if (event !== "arcade-merge") return 1;
-  if (typeof payload !== "object" || payload === null) return mergePitchRate(0);
-  const tier = (payload as { tier?: unknown }).tier;
-  return mergePitchRate(typeof tier === "number" && Number.isFinite(tier) ? tier : 0);
+  if (event !== "arcade-chime") return 1;
+  if (typeof payload !== "object" || payload === null) return chimePitchRate(0);
+  const step = (payload as { step?: unknown }).step;
+  return chimePitchRate(typeof step === "number" && Number.isFinite(step) ? step : 0);
 }
 
 /** Footstep cadence state — the timestamp of the last step we played. */

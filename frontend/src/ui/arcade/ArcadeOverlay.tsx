@@ -1,11 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ComponentType,
-  type CSSProperties,
-} from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Maximize, Minimize, Vibrate, VibrateOff, Volume2, VolumeX, X } from "lucide-react";
 import type { ArcadeGame, ArcadeLeaderboard } from "@metaverse/shared";
 import { toSeed } from "../../game/arcade/prng";
@@ -13,10 +6,11 @@ import { bus } from "../../game/eventBus";
 import { fetchLeaderboard, submitScore } from "../../net/arcade";
 import { getSettings, setSettings, subscribeSettings } from "../settings";
 import { useReducedMotion } from "../reducedMotionBridge";
-import SnakeGame from "./SnakeGame";
-import FlappyGame from "./FlappyGame";
-import MergeDropGame from "./MergeDropGame";
-import { terminalHoldMs } from "./terminalHold";
+import { cabinetFor, terminalHoldMs } from "./registry";
+import { LAZY_GAMES } from "./cabinet/lazyGame";
+import { HighScores } from "./cabinet/HighScores";
+import { ordinal } from "./cabinet/ordinal";
+import { ControlDeck } from "./cabinet/ControlDeck";
 import {
   exitFullscreen,
   fullscreenAvailable,
@@ -24,14 +18,7 @@ import {
   requestFullscreen,
   subscribeFullscreen,
 } from "./fullscreen";
-import type { ArcadeGameProps } from "./gameTypes";
 import "./arcade.css";
-
-const GAMES: Record<ArcadeGame, ComponentType<ArcadeGameProps>> = {
-  snake: SnakeGame,
-  flappy: FlappyGame,
-  "merge-drop": MergeDropGame,
-};
 
 /** Fade-out budget before the parent unmounts us (matches the CSS transition). */
 const CLOSE_FADE_MS = 140;
@@ -41,12 +28,15 @@ const CLOSE_FADE_MS = 140;
  * the surface shows and whether the game ticks (`paused` = anything but
  * `playing`).
  *
+ * - `attract` is the cabinet's title card (how to play + PRESS START); the
+ *   game is mounted underneath but halted, so its first frame shows through.
  * - `paused.reason` distinguishes a deliberate pause (menu) from one the
  *   browser forced on us: `fs-escape` (it ate an Escape to leave fullscreen)
  *   still shows the menu, `auto` (blur / tab hidden) shows only a scrim and
  *   resumes by itself.
  */
 type Phase =
+  | { k: "attract" }
   | { k: "playing" }
   | { k: "paused"; reason: "user" | "fs-escape" | "auto" }
   | { k: "finishing"; score: number }
@@ -98,6 +88,7 @@ export default function ArcadeOverlay({ game, label, onClose }: ArcadeOverlayPro
   const containerRef = useRef<HTMLDivElement>(null);
   const menuRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const playAgainRef = useRef<HTMLButtonElement>(null);
+  const startRef = useRef<HTMLButtonElement>(null);
   /** Set while we tear the overlay down, so our own fullscreen exit is inert. */
   const closingRef = useRef(false);
   /** Set when the user deliberately leaves fullscreen via the header toggle. */
@@ -113,7 +104,7 @@ export default function ArcadeOverlay({ game, label, onClose }: ArcadeOverlayPro
   const [run, setRun] = useState(() => ({ id: 1, seed: toSeed(Date.now()) }));
   const [score, setScore] = useState(0);
   const [scoreBump, setScoreBump] = useState(false);
-  const [phase, setPhase] = useState<Phase>({ k: "playing" });
+  const [phase, setPhase] = useState<Phase>({ k: "attract" });
   const [menuIndex, setMenuIndex] = useState(0);
   /** Last run's final score, kept so the game-over card can't blank mid-fade. */
   const [lastFinal, setLastFinal] = useState(0);
@@ -312,12 +303,21 @@ export default function ArcadeOverlay({ game, label, onClose }: ArcadeOverlayPro
     setPhase({ k: "playing" });
   }, []);
 
+  /** PRESS START: leave the attract screen and let the game tick. */
+  const startRun = useCallback(() => {
+    setPhase((p) => {
+      if (p.k !== "attract") return p;
+      bus.emit("arcade-coin");
+      return { k: "playing" };
+    });
+  }, []);
+
   const openMenu = useCallback((index: number) => {
     setMenuIndex(index);
     // Never replace a terminal phase with the pause menu: Resume would then "resume" a
     // terminal game that already fired onGameOver (dead screen).
     setPhase((p) =>
-      p.k === "closing" || p.k === "finishing" || p.k === "over"
+      p.k === "closing" || p.k === "finishing" || p.k === "over" || p.k === "attract"
         ? p
         : { k: "paused", reason: "user" }
     );
@@ -399,6 +399,17 @@ export default function ArcadeOverlay({ game, label, onClose }: ArcadeOverlayPro
       };
       if (phase.k === "closing") return;
 
+      if (phase.k === "attract") {
+        if (e.key === "Escape") {
+          swallow();
+          beginClose();
+        } else if (e.key === "Enter" || e.key === " ") {
+          swallow();
+          startRun();
+        }
+        return;
+      }
+
       if (e.key === "Escape") {
         swallow();
         if (phase.k === "playing") {
@@ -442,11 +453,15 @@ export default function ArcadeOverlay({ game, label, onClose }: ArcadeOverlayPro
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [phase, menuOpen, menuIndex, resume, restart, beginClose, activateMenu]);
+  }, [phase, menuOpen, menuIndex, resume, restart, beginClose, activateMenu, startRun]);
 
-  // Focus follows the live control: the selected menu item, the Play again
-  // button, or the game container while playing.
+  // Focus follows the live control: PRESS START, the selected menu item, the
+  // Play again button, or the game container while playing.
   useEffect(() => {
+    if (phase.k === "attract") {
+      startRef.current?.focus();
+      return;
+    }
     if (menuOpen) {
       menuRefs.current[menuIndex]?.focus();
       return;
@@ -476,15 +491,18 @@ export default function ArcadeOverlay({ game, label, onClose }: ArcadeOverlayPro
     };
   }, []);
 
-  const Game = GAMES[game];
-  const rows = board?.top ?? [];
+
+  const cabinet = cabinetFor(game);
+  const Game = LAZY_GAMES[game];
   const best = board?.best ?? null;
-  /**
-   * Own-row highlight. There is no username in the arcade chunk's session/
-   * settings surface, so we use the only signal the payload gives us: the first
-   * row whose score equals the caller's personal best is (very likely) them.
-   */
-  const meIndex = best === null ? -1 : rows.findIndex((r) => r.score === best);
+  const attract = phase.k === "attract";
+  const rank =
+    board && lastFinal > 0 ? board.top.findIndex((r) => r.score <= lastFinal) : -1;
+  const themeStyle = {
+    "--cab-primary": cabinet.theme.primary,
+    "--cab-secondary": cabinet.theme.secondary,
+    "--cab-deep": cabinet.theme.deep,
+  } as CSSProperties;
 
   const menuItems: readonly { label: string; variant: string }[] = [
     { label: "Resume", variant: "arc-btn--primary" },
@@ -496,232 +514,247 @@ export default function ArcadeOverlay({ game, label, onClose }: ArcadeOverlayPro
     <div
       className="arcade-backdrop"
       ref={backdropRef}
+      style={themeStyle}
+      data-game={game}
       data-closing={phase.k === "closing" ? "true" : "false"}
       role="dialog"
       aria-modal="true"
       aria-label={`${label} arcade`}
     >
       <div className="arcade-overlay" ref={containerRef} tabIndex={-1}>
-        <header className="arcade-header">
-          <div className="arcade-title">
-            <span className="arcade-eyebrow">Arcade</span>
-            <h2>{label}</h2>
-          </div>
-          <div className="arcade-tools">
-            <div className="arcade-sound" title="Game sound (M)">
+        <div className="arcade-cabinet">
+          <header className="arcade-header arcade-marquee">
+            <div className="arcade-marquee-sign" aria-hidden="true">
+              <span className="arcade-bulbs" />
+              <span className="arcade-marquee-title">{cabinet.title}</span>
+              <span className="arcade-marquee-genre">{cabinet.genre}</span>
+            </div>
+            <div className="arcade-title">
+              <span className="arcade-eyebrow">Arcade</span>
+              <h2>{label}</h2>
+            </div>
+            <div className="arcade-tools">
+              <div className="arcade-sound" title="Game sound (M)">
+                <button
+                  className="icon-btn arcade-icon-btn"
+                  onClick={() => setSettings({ muteArcade: !muteArcade })}
+                  aria-label={muteArcade ? "Unmute arcade sound" : "Mute arcade sound"}
+                  aria-pressed={muteArcade}
+                >
+                  {muteArcade ? (
+                    <VolumeX size={16} aria-hidden="true" />
+                  ) : (
+                    <Volume2 size={16} aria-hidden="true" />
+                  )}
+                </button>
+                <input
+                  className="arcade-vol"
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(arcadeVolume * 100)}
+                  onChange={(e) =>
+                    setSettings({ arcadeVolume: Number(e.target.value) / 100, muteArcade: false })
+                  }
+                  title="Arcade volume"
+                  aria-label="Arcade volume"
+                />
+              </div>
               <button
                 className="icon-btn arcade-icon-btn"
-                onClick={() => setSettings({ muteArcade: !muteArcade })}
-                aria-label={muteArcade ? "Unmute arcade sound" : "Mute arcade sound"}
-                aria-pressed={muteArcade}
+                onClick={() => setSettings({ arcadeShake: !arcadeShake })}
+                title="Screen shake"
+                aria-label={arcadeShake ? "Turn screen shake off" : "Turn screen shake on"}
+                aria-pressed={arcadeShake}
               >
-                {muteArcade ? (
-                  <VolumeX size={16} aria-hidden="true" />
+                {arcadeShake ? (
+                  <Vibrate size={16} aria-hidden="true" />
                 ) : (
-                  <Volume2 size={16} aria-hidden="true" />
+                  <VibrateOff size={16} aria-hidden="true" />
                 )}
               </button>
-              <input
-                className="arcade-vol"
-                type="range"
-                min={0}
-                max={100}
-                value={Math.round(arcadeVolume * 100)}
-                onChange={(e) =>
-                  setSettings({ arcadeVolume: Number(e.target.value) / 100, muteArcade: false })
+              <button
+                className="icon-btn arcade-icon-btn"
+                onClick={toggleFullscreen}
+                disabled={fsPending || !fsAvailable}
+                title={
+                  fsAvailable
+                    ? isFullscreen
+                      ? "Exit fullscreen"
+                      : "Enter fullscreen"
+                    : "Fullscreen is unavailable in this browser or embedded view"
                 }
-                title="Arcade volume"
-                aria-label="Arcade volume"
-              />
+                aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                aria-pressed={isFullscreen}
+              >
+                {isFullscreen ? (
+                  <Minimize size={16} aria-hidden="true" />
+                ) : (
+                  <Maximize size={16} aria-hidden="true" />
+                )}
+              </button>
+              <button
+                className="arc-btn arc-btn--ghost arcade-quit"
+                // Nothing to lose on the title card or once the run is over —
+                // header Quit closes directly instead of raising the pause menu
+                // (whose Resume would have nothing to resume).
+                onClick={() =>
+                  attract || phase.k === "finishing" || phase.k === "over"
+                    ? beginClose()
+                    : openMenu(2)
+                }
+                aria-label="Quit arcade"
+              >
+                Quit <X size={16} aria-hidden="true" />
+              </button>
             </div>
-            <button
-              className="icon-btn arcade-icon-btn"
-              onClick={() => setSettings({ arcadeShake: !arcadeShake })}
-              title="Screen shake"
-              aria-label={arcadeShake ? "Turn screen shake off" : "Turn screen shake on"}
-              aria-pressed={arcadeShake}
-            >
-              {arcadeShake ? (
-                <Vibrate size={16} aria-hidden="true" />
-              ) : (
-                <VibrateOff size={16} aria-hidden="true" />
-              )}
-            </button>
-            <button
-              className="icon-btn arcade-icon-btn"
-              onClick={toggleFullscreen}
-              disabled={fsPending || !fsAvailable}
-              title={
-                fsAvailable
-                  ? isFullscreen
-                    ? "Exit fullscreen"
-                    : "Enter fullscreen"
-                  : "Fullscreen is unavailable in this browser or embedded view"
-              }
-              aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-              aria-pressed={isFullscreen}
-            >
-              {isFullscreen ? (
-                <Minimize size={16} aria-hidden="true" />
-              ) : (
-                <Maximize size={16} aria-hidden="true" />
-              )}
-            </button>
-            <button
-              className="arc-btn arc-btn--ghost arcade-quit"
-              // The run is already over on the game-over card — there is
-              // nothing to lose, so header Quit closes directly instead of
-              // raising the pause menu (whose Resume has nothing to resume).
-              onClick={() =>
-                phase.k === "finishing" || phase.k === "over" ? beginClose() : openMenu(2)
-              }
-              aria-label="Quit arcade"
-            >
-              Quit <X size={16} aria-hidden="true" />
-            </button>
-          </div>
-        </header>
+          </header>
 
-        <div className="arcade-body">
-          <div className="arcade-stage">
-            <div className="arcade-scorebar">
-              <div className="arcade-scorecell">
-                <span className="arcade-scorelabel">Score</span>
-                <span
-                  className="arcade-scorenum"
-                  data-bump={scoreBump ? "b" : "a"}
-                  aria-hidden="true"
-                >
-                  {score}
+          <div className="arcade-body">
+            <div className="arcade-stage">
+              <div className="arcade-scorebar">
+                <div className="arcade-scorecell">
+                  <span className="arcade-scorelabel">1UP</span>
+                  <span
+                    className="arcade-scorenum"
+                    data-bump={scoreBump ? "b" : "a"}
+                    aria-hidden="true"
+                  >
+                    {score}
+                  </span>
+                </div>
+                <span className="arcade-credits" aria-hidden="true">
+                  Free play
+                </span>
+                <div className="arcade-scorecell arcade-scorecell--best">
+                  <span className="arcade-scorelabel">Best</span>
+                  <span className="arcade-scorenum arcade-scorenum--best">{best ?? "-"}</span>
+                </div>
+                <span className="arcade-sr" aria-live="polite">
+                  Score {score}
                 </span>
               </div>
-              <div className="arcade-scorecell arcade-scorecell--best">
-                <span className="arcade-scorelabel">Best</span>
-                <span className="arcade-scorenum arcade-scorenum--best">{best ?? "-"}</span>
-              </div>
-              <span className="arcade-sr" aria-live="polite">
-                Score {score}
-              </span>
-            </div>
 
-            <div className="arcade-surface">
-              {/* The monotonic id remounts even for same-millisecond restarts. */}
-              <Game
-                key={run.id}
-                seed={run.seed}
-                paused={phase.k !== "playing" && phase.k !== "finishing"}
-                shake={arcadeShake}
-                onScore={onScore}
-                onGameOver={onGameOver}
-                bestScore={best}
-              />
+              <div className="arcade-bezel">
+                <div className="arcade-surface arcade-crt">
+                  <Suspense fallback={<p className="arcade-loading">Loading…</p>}>
+                    {/* The monotonic id remounts even for same-millisecond restarts. */}
+                    <Game
+                      key={run.id}
+                      seed={run.seed}
+                      paused={phase.k !== "playing" && phase.k !== "finishing"}
+                      shake={arcadeShake}
+                      onScore={onScore}
+                      onGameOver={onGameOver}
+                      bestScore={best}
+                    />
+                  </Suspense>
+                  <span className="arcade-crt-fx" aria-hidden="true" />
 
-              {/* Panels stay mounted so their exit can animate; `data-open`
-                  drives visibility. */}
-              <div
-                className="arcade-panel arcade-panel--auto"
-                data-panel="auto"
-                data-open={autoPaused ? "true" : "false"}
-                onClick={() =>
-                  setPhase((p) =>
-                    p.k === "paused" && p.reason === "auto" ? { k: "playing" } : p
-                  )
-                }
-              >
-                <p className="arcade-autotext">Paused · click to resume</p>
-              </div>
-
-              <div
-                className="arcade-panel arcade-panel--menu"
-                data-panel="pause"
-                data-open={menuOpen ? "true" : "false"}
-              >
-                <div className="arcade-card arcade-card--pause" role="menu" aria-label="Paused">
-                  <h3 className="arcade-card-title">Paused</h3>
-                  <div className="arcade-menu">
-                    {menuItems.map((item, i) => (
-                      <button
-                        key={item.label}
-                        ref={(el) => {
-                          menuRefs.current[i] = el;
-                        }}
-                        role="menuitem"
-                        className={`arc-btn arc-btn--menu ${item.variant}`}
-                        aria-current={menuIndex === i ? "true" : undefined}
-                        onPointerEnter={() => setMenuIndex(i)}
-                        onClick={() => activateMenu(i)}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="arcade-hint">Esc to resume</p>
-                </div>
-              </div>
-
-              <div
-                className="arcade-panel arcade-panel--over"
-                data-panel="over"
-                data-open={overOpen ? "true" : "false"}
-              >
-                <div className="arcade-card arcade-card--over">
-                  <h3 className="arcade-card-title">Game over</h3>
-                  <p className="arcade-final">{lastFinal}</p>
-                  {newBest && <p className="arcade-newbest">New best!</p>}
-                  <div className="arcade-card-row">
-                    <button
-                      ref={playAgainRef}
-                      className="arc-btn arc-btn--primary"
-                      onClick={restart}
-                    >
-                      Play again
-                    </button>
-                    <button className="arc-btn arc-btn--ghost" onClick={beginClose}>
-                      Quit
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <aside className="arcade-leaderboard" aria-label="Leaderboard">
-            <h3 className="arcade-lb-title">Leaderboard</h3>
-            <div className="arcade-yourbest">
-              <span className="arcade-yourbest-label">Your best</span>
-              <span className="arcade-yourbest-num">{best ?? "-"}</span>
-            </div>
-            {boardError ? (
-              <p className="arcade-lb-note">Scores unavailable</p>
-            ) : board === null ? (
-              <div className="arcade-lb-skeleton" aria-hidden="true">
-                <span className="arcade-skel" />
-                <span className="arcade-skel" />
-                <span className="arcade-skel" />
-              </div>
-            ) : rows.length === 0 ? (
-              <p className="arcade-lb-note">No scores yet. Set the pace.</p>
-            ) : (
-              <ol className="arcade-rows">
-                {rows.map((row, i) => (
-                  <li
-                    key={`${row.username}-${i}`}
-                    className={`arcade-row arcade-row--r${i < 3 ? i + 1 : "n"}${
-                      i === meIndex ? " arcade-row--me" : ""
-                    }`}
-                    style={{ "--i": i } as CSSProperties}
+                  {/* Panels stay mounted so their exit can animate; `data-open`
+                      drives visibility. */}
+                  <div
+                    className="arcade-panel arcade-panel--attract"
+                    data-panel="attract"
+                    data-open={attract ? "true" : "false"}
                   >
-                    <span className="arcade-rank">{i + 1}</span>
-                    <span className="arcade-name">
-                      {row.username}
-                      {i === meIndex && <span className="arcade-you">you</span>}
-                    </span>
-                    <span className="arcade-pts">{row.score}</span>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </aside>
+                    <div className="arcade-attract">
+                      <p className="arcade-attract-genre">{cabinet.genre}</p>
+                      <h3 className="arcade-attract-title">{cabinet.title}</h3>
+                      <p className="arcade-attract-tagline">{cabinet.tagline}</p>
+                      <ul className="arcade-howto">
+                        {cabinet.howTo.map((line) => (
+                          <li key={line}>{line}</li>
+                        ))}
+                      </ul>
+                      <button
+                        ref={startRef}
+                        type="button"
+                        className="arcade-start"
+                        onClick={startRun}
+                        tabIndex={attract ? 0 : -1}
+                      >
+                        Press start
+                      </button>
+                      <p className="arcade-hint">Enter / Space to play · Esc to leave</p>
+                    </div>
+                  </div>
+
+                  <div
+                    className="arcade-panel arcade-panel--auto"
+                    data-panel="auto"
+                    data-open={autoPaused ? "true" : "false"}
+                    onClick={() =>
+                      setPhase((p) =>
+                        p.k === "paused" && p.reason === "auto" ? { k: "playing" } : p
+                      )
+                    }
+                  >
+                    <p className="arcade-autotext">Paused · click to resume</p>
+                  </div>
+
+                  <div
+                    className="arcade-panel arcade-panel--menu"
+                    data-panel="pause"
+                    data-open={menuOpen ? "true" : "false"}
+                  >
+                    <div className="arcade-card arcade-card--pause" role="menu" aria-label="Paused">
+                      <h3 className="arcade-card-title">Paused</h3>
+                      <div className="arcade-menu">
+                        {menuItems.map((item, i) => (
+                          <button
+                            key={item.label}
+                            ref={(el) => {
+                              menuRefs.current[i] = el;
+                            }}
+                            role="menuitem"
+                            className={`arc-btn arc-btn--menu ${item.variant}`}
+                            aria-current={menuIndex === i ? "true" : undefined}
+                            onPointerEnter={() => setMenuIndex(i)}
+                            onClick={() => activateMenu(i)}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="arcade-hint">Esc to resume</p>
+                    </div>
+                  </div>
+
+                  <div
+                    className="arcade-panel arcade-panel--over"
+                    data-panel="over"
+                    data-open={overOpen ? "true" : "false"}
+                  >
+                    <div className="arcade-card arcade-card--over">
+                      <h3 className="arcade-card-title">Game over</h3>
+                      <p className="arcade-final">{lastFinal}</p>
+                      {newBest && <p className="arcade-newbest">New best!</p>}
+                      {rank >= 0 && rank < 10 && (
+                        <p className="arcade-rankline">{ordinal(rank + 1)} place on the board</p>
+                      )}
+                      <div className="arcade-card-row">
+                        <button
+                          ref={playAgainRef}
+                          className="arc-btn arc-btn--primary"
+                          onClick={restart}
+                        >
+                          Play again
+                        </button>
+                        <button className="arc-btn arc-btn--ghost" onClick={beginClose}>
+                          Quit
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <ControlDeck controls={cabinet.controls} />
+            </div>
+
+            <HighScores board={board} error={boardError} />
+          </div>
         </div>
       </div>
     </div>
