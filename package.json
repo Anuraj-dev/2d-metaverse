@@ -11,6 +11,10 @@
   "devDependencies": {
     "jsdom": "^29.1.1"
   },
+  "overridesComment": "ws: engine.io-client (via socket.io-client, latest 6.6.8) pins ws ~8.21.0, which carries GHSA-37g9-w4hg-h9qr; force the patched 8.23 line until upstream widens the range.",
+  "overrides": {
+    "ws": "^8.23.1"
+  },
   "scripts": {
     "build:shared": "npm run build --workspace @metaverse/shared",
     "lint": "npm run lint --workspace @metaverse/shared && npm run lint --workspace metaverse-backend && npm run lint --workspace frontend",
