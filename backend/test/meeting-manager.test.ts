@@ -37,10 +37,11 @@ function makeManager(names: Record<string, string> = { a: "alice", b: "bob", c: 
   let snapshot: RoomMeetingSnapshot = { occupants: [], seated: [] };
   const manager = createMeetingManager({
     countdownMs: COUNTDOWN_MS,
-    getSnapshot: (roomId) => {
+    getSeated: (roomId) => {
       expect(roomId).toBe(ROOM);
-      return Promise.resolve(snapshot);
+      return Promise.resolve(snapshot.seated);
     },
+    getOccupants: () => snapshot.occupants,
     resolveName: (playerId) => names[playerId] ?? playerId,
     broadcast: (roomId, event, ...payload) => broadcasts.push({ roomId, event, payload: payload[0] }),
     sendToPlayer: (playerId, event, ...payload) => sends.push({ playerId, event, payload: payload[0] }),
@@ -193,15 +194,18 @@ describe("meeting manager", () => {
       { occupants: ["a", "b"], seated: ["a", "b"] }, // after b sits
       { occupants: ["a", "b", "c"], seated: ["a", "b"] }, // after c enters
     ];
+    let current: RoomMeetingSnapshot = { occupants: [], seated: [] };
     const manager = createMeetingManager({
       countdownMs: COUNTDOWN_MS,
       // Each dequeued dispatch consumes the next post-event snapshot; a
       // non-serialized manager would read them out of order.
-      getSnapshot: () => {
+      getSeated: () => {
         const next = snapshots.shift();
         if (!next) throw new Error("more dispatches than snapshots");
-        return Promise.resolve(next);
+        current = next;
+        return Promise.resolve(next.seated);
       },
+      getOccupants: () => current.occupants,
       resolveName: (playerId) => playerId,
       broadcast: (roomId, event, ...payload) => broadcasts.push({ roomId, event, payload: payload[0] }),
       sendToPlayer: () => {},
@@ -236,6 +240,44 @@ describe("meeting manager", () => {
       "meeting-countdown",
       "meeting-started",
     ]);
+  });
+
+  it("countdown expiry sees a player who walked in while the seat lookup was in flight", async () => {
+    const broadcasts: Broadcast[] = [];
+    let occupants: readonly string[] = ["a", "b"];
+    let releaseSeats: (() => void) | undefined;
+    let holdSeats = false;
+    const manager = createMeetingManager({
+      countdownMs: COUNTDOWN_MS,
+      getSeated: () => {
+        if (!holdSeats) return Promise.resolve(["a", "b"]);
+        // Park the expiry's seat read so occupancy can change mid-lookup.
+        return new Promise((resolve) => {
+          releaseSeats = () => resolve(["a", "b"]);
+        });
+      },
+      getOccupants: () => occupants,
+      resolveName: (playerId) => playerId,
+      broadcast: (roomId, event, ...payload) => broadcasts.push({ roomId, event, payload: payload[0] }),
+      sendToPlayer: () => {},
+      log: pino({ level: "silent" }),
+    });
+
+    manager.dispatch(ROOM, { type: "sit", playerId: "b" });
+    await manager.settle();
+    holdSeats = true;
+    await vi.advanceTimersByTimeAsync(COUNTDOWN_MS);
+    if (!releaseSeats) throw new Error("countdown expiry did not read seats");
+    // c walks in (unseated) while the expiry's seat lookup is pending.
+    occupants = ["a", "b", "c"];
+    releaseSeats();
+    await manager.settle();
+
+    expect(broadcasts.map((broadcast) => broadcast.event)).toEqual([
+      "meeting-countdown",
+      "meeting-countdown-canceled",
+    ]);
+    expect(manager.activeMeetingRooms()).toEqual([]);
   });
 
   describe("in-meeting chat", () => {
@@ -319,6 +361,114 @@ describe("meeting manager", () => {
       expect(sends).toEqual([
         { playerId: "b", event: "meeting-chat", payload: { roomId: ROOM, id: "b", name: "bob", text: "still here" } },
       ]);
+    });
+  });
+
+  describe("relay-time room + session checks", () => {
+    function makeGatedManager(present: Set<string>) {
+      const sends: Send[] = [];
+      let snapshot: RoomMeetingSnapshot = { occupants: [], seated: [] };
+      const manager = createMeetingManager({
+        countdownMs: COUNTDOWN_MS,
+        getSeated: () => Promise.resolve(snapshot.seated),
+        getOccupants: () => snapshot.occupants,
+        resolveName: (playerId) => playerId,
+        broadcast: () => {},
+        sendToPlayer: (playerId, event, ...payload) => sends.push({ playerId, event, payload: payload[0] }),
+        inRoom: (playerId, roomId) => roomId === ROOM && present.has(playerId),
+        log: pino({ level: "silent" }),
+      });
+      return {
+        manager,
+        sends,
+        setSnapshot: (next: RoomMeetingSnapshot) => {
+          snapshot = next;
+        },
+      };
+    }
+
+    async function startMeeting(manager: MeetingManager, setSnapshot: (s: RoomMeetingSnapshot) => void) {
+      setSnapshot({ occupants: ["a", "b"], seated: ["a", "b"] });
+      manager.dispatch(ROOM, { type: "sit", playerId: "b" });
+      await manager.settle();
+      await vi.advanceTimersByTimeAsync(COUNTDOWN_MS);
+      await manager.settle();
+    }
+
+    it("never delivers to a participant whose current session is outside the room", async () => {
+      const present = new Set(["a", "b"]);
+      const { manager, sends, setSnapshot } = makeGatedManager(present);
+      await startMeeting(manager, setSnapshot);
+      // b's seated session is replaced by a fresh login at spawn.
+      present.delete("b");
+      manager.signal(ROOM, "a", { kind: "reaction", reaction: "heart" });
+      await manager.settle();
+      expect(sends.map((send) => send.playerId)).toEqual(["a"]);
+    });
+
+    it("drops a line whose originating session is no longer current when the relay runs", async () => {
+      const present = new Set(["a", "b"]);
+      const { manager, sends, setSnapshot } = makeGatedManager(present);
+      await startMeeting(manager, setSnapshot);
+      let current = true;
+      manager.chat(ROOM, "a", "from the old tab", () => current);
+      current = false; // replaced before the queued relay runs
+      await manager.settle();
+      expect(sends).toEqual([]);
+    });
+
+    it("drops a line from a participant whose current session left the room", async () => {
+      const present = new Set(["a", "b"]);
+      const { manager, sends, setSnapshot } = makeGatedManager(present);
+      await startMeeting(manager, setSnapshot);
+      present.delete("a");
+      manager.chat(ROOM, "a", "hello?", () => true);
+      await manager.settle();
+      expect(sends).toEqual([]);
+    });
+  });
+
+  describe("in-meeting signals (reactions + hands)", () => {
+    async function startMeeting(manager: MeetingManager, setSnapshot: (s: RoomMeetingSnapshot) => void) {
+      setSnapshot({ occupants: ["a", "b"], seated: ["a", "b"] });
+      manager.dispatch(ROOM, { type: "sit", playerId: "b" });
+      await manager.settle();
+      await vi.advanceTimersByTimeAsync(COUNTDOWN_MS);
+      await manager.settle();
+    }
+
+    it("relays a reaction to every participant (sender included), named", async () => {
+      const { manager, sends, setSnapshot } = makeManager();
+      await startMeeting(manager, setSnapshot);
+      manager.signal(ROOM, "b", { kind: "reaction", reaction: "heart" });
+      await manager.settle();
+      const payload = { roomId: ROOM, id: "b", name: "bob", signal: { kind: "reaction", reaction: "heart" } };
+      expect(sends).toEqual([
+        { playerId: "a", event: "meeting-signal", payload },
+        { playerId: "b", event: "meeting-signal", payload },
+      ]);
+    });
+
+    it("relays a raised hand and drops one from a non-participant", async () => {
+      const { manager, sends, setSnapshot } = makeManager();
+      await startMeeting(manager, setSnapshot);
+      manager.signal(ROOM, "c", { kind: "hand", raised: true });
+      manager.signal(ROOM, "a", { kind: "hand", raised: true });
+      await manager.settle();
+      expect(sends.map((x) => [x.playerId, (x.payload as { id: string }).id])).toEqual([
+        ["a", "a"],
+        ["b", "a"],
+      ]);
+    });
+
+    it("drops signals when no meeting is live", async () => {
+      const { manager, sends, setSnapshot } = makeManager();
+      setSnapshot({ occupants: ["a"], seated: ["a"] });
+      manager.dispatch(ROOM, { type: "sit", playerId: "a" });
+      await manager.settle();
+      manager.signal(ROOM, "a", { kind: "reaction", reaction: "party" });
+      await manager.settle();
+      expect(sends).toEqual([]);
     });
   });
 });

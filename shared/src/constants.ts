@@ -269,6 +269,14 @@ export const KNOCK_TIMEOUT_MS = 30_000;
 export const MEETING_CANCEL_REASONS = ["stand", "unseated-entry", "leave"] as const;
 
 /**
+ * The fixed set of in-meeting reactions (PRD 10 follow-up). Ids, not glyphs: the
+ * client renders each with its icon set, so no emoji travels on the wire and the
+ * server never relays free-form content through this channel.
+ */
+export const MEETING_REACTIONS = ["thumbs-up", "heart", "laugh", "party", "flame"] as const;
+export type MeetingReaction = (typeof MEETING_REACTIONS)[number];
+
+/**
  * Default length of the cancelable "Meeting starting…" countdown, in ms. The
  * backend may shrink it via config for tests; the wire payload always carries
  * the effective `durationMs`, so clients must read the payload, not this value.
@@ -301,6 +309,7 @@ export const CLIENT_EVENTS = {
   seatSit: "seat-sit",
   seatStand: "seat-stand",
   meetingChat: "meeting-chat",
+  meetingSignal: "meeting-signal",
   boardSit: "board-sit",
   boardStand: "board-stand",
   boardAccept: "board-accept",
@@ -331,6 +340,7 @@ export const SERVER_EVENTS = {
   meetingParticipantJoined: "meeting-participant-joined",
   meetingParticipantLeft: "meeting-participant-left",
   meetingChat: "meeting-chat",
+  meetingSignal: "meeting-signal",
   boardUpdate: "board-update",
   boardError: "board-error",
   presenceSnapshot: "presence-snapshot",
@@ -364,6 +374,7 @@ export const SERVER_EVENT_NAMES = [
   SERVER_EVENTS.meetingParticipantJoined,
   SERVER_EVENTS.meetingParticipantLeft,
   SERVER_EVENTS.meetingChat,
+  SERVER_EVENTS.meetingSignal,
   SERVER_EVENTS.boardUpdate,
   SERVER_EVENTS.boardError,
   SERVER_EVENTS.presenceSnapshot,
@@ -461,6 +472,9 @@ export const RATE_LIMITS = {
   /** In-meeting chat messages per player per window (PRD 10). */
   meetingChatLimit: 20,
   meetingChatWindowSeconds: 60,
+  /** In-meeting reactions + hand raise/lower per player per window. */
+  meetingSignalLimit: 30,
+  meetingSignalWindowSeconds: 10,
   /** Knock attempts per player+room per window (anti-harassment; PRD 14). */
   knockLimit: 5,
   knockWindowSeconds: 60,

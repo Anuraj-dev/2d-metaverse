@@ -11,6 +11,7 @@ export const SIGNIN_OUTCOMES = [
   "success",
   "validation",
   "invalid-credentials",
+  "account-not-found",
   "rate-limited",
   "server-error",
 ] as const;

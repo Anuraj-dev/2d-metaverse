@@ -13,9 +13,11 @@ import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/re
 const auth = vi.hoisted(() => ({
   AuthError: class AuthError extends Error {
     readonly field: "username" | "password" | undefined;
-    constructor(message: string, field?: "username" | "password") {
+    readonly code: "account-not-found" | undefined;
+    constructor(message: string, field?: "username" | "password", code?: "account-not-found") {
       super(message);
       this.field = field;
+      this.code = code;
     }
   },
   signUp: vi.fn().mockResolvedValue(undefined),
@@ -93,6 +95,38 @@ describe("Landing", () => {
     fireEvent.click(submitBtn());
     expect((await screen.findByRole("alert")).textContent).toContain("Invalid credentials");
     expect(onEntered).not.toHaveBeenCalled();
+  });
+
+  it("tells an unknown account to sign up and switches to Sign up keeping the username", async () => {
+    auth.signIn.mockRejectedValueOnce(
+      new auth.AuthError("No account named ghost. Sign up first.", undefined, "account-not-found"),
+    );
+    const onEntered = vi.fn();
+    render(<Landing onEntered={onEntered} />);
+    fireEvent.change(userField(), { target: { value: "Ghost" } });
+    fireEvent.change(passField(), { target: { value: "pw123456" } });
+    fireEvent.click(submitBtn());
+
+    expect((await screen.findByRole("alert")).textContent).toContain("No account named ghost. Sign up first.");
+    fireEvent.click(screen.getByRole("button", { name: "Sign up as ghost" }));
+
+    expect(screen.getByRole("heading", { name: "Join the campus" })).toBeTruthy();
+    expect((userField() as HTMLInputElement).value).toBe("ghost");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await waitFor(() => expect(onEntered).toHaveBeenCalled());
+    expect(auth.signUp).toHaveBeenCalledWith("ghost", "pw123456");
+  });
+
+  it("shows a wrong password on the password field without offering sign-up", async () => {
+    auth.signIn.mockRejectedValueOnce(new auth.AuthError("Wrong password. Try again.", "password"));
+    render(<Landing onEntered={() => {}} />);
+    fireEvent.change(userField(), { target: { value: "ada" } });
+    fireEvent.change(passField(), { target: { value: "wrongpass" } });
+    fireEvent.click(submitBtn());
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Wrong password. Try again.");
+    expect(screen.queryByRole("button", { name: /sign up as/i })).toBeNull();
   });
 
   it("announces retry guidance and restores the submit control", async () => {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { bus } from "../game/eventBus";
-import { areaLabels, nearestDot } from "../game/mapView";
+import { nearestDot, placedAreaLabels, roomBadges } from "../game/mapView";
 import { fitScale } from "./minimapScale";
 import type { TerrainInfo } from "./minimapTerrain";
 import Dialog from "./Dialog";
@@ -137,7 +137,25 @@ export default function FullscreenMap({ info, dots, onClose }: FullscreenMapProp
     ctx.font = `800 ${Math.round(13 / scale)}px Nunito, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    for (const label of areaLabels(info.areas ?? [])) {
+    // Room number badges, so "Room 3" on a door plate/toast maps to a spot here.
+    ctx.font = `900 ${Math.round(12 / scale)}px Nunito, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const b of roomBadges(info.rooms)) {
+      const half = 10 / scale;
+      ctx.fillStyle = "#754525";
+      ctx.fillRect(b.cx - half + 2 / scale, b.cy - half + 2 / scale, half * 2, half * 2);
+      ctx.fillStyle = "#f3e6b2";
+      ctx.strokeStyle = "#754525";
+      ctx.lineWidth = 2 / scale;
+      ctx.fillRect(b.cx - half, b.cy - half, half * 2, half * 2);
+      ctx.strokeRect(b.cx - half, b.cy - half, half * 2, half * 2);
+      ctx.fillStyle = "#382718";
+      ctx.fillText(b.label, b.cx, b.cy + 0.5 / scale);
+    }
+
+    ctx.font = `800 ${Math.round(13 / scale)}px Nunito, sans-serif`;
+    for (const label of placedAreaLabels(info.areas ?? [], 18 / scale)) {
       const palette = labelPalette(`${label.id} ${label.name}`);
       const labelWidth = ctx.measureText(label.name).width + 16 / scale;
       const labelHeight = 24 / scale;
@@ -238,7 +256,7 @@ export default function FullscreenMap({ info, dots, onClose }: FullscreenMapProp
                   <button
                     type="button"
                     className="fullmap-person"
-                    aria-label={`Locate ${d.name}${d.self ? " (you)" : ""}`}
+                    aria-label={d.self ? "Locate yourself" : `Locate ${d.name}`}
                     onClick={() => locate(d.id)}
                   >
                     <span
@@ -248,8 +266,7 @@ export default function FullscreenMap({ info, dots, onClose }: FullscreenMapProp
                       aria-hidden="true"
                     />
                     <span className="fullmap-person-name">
-                      {d.name}
-                      {d.self ? " (you)" : ""}
+                      {d.self ? "You" : d.name}
                     </span>
                     <span className="fullmap-person-action">Locate</span>
                   </button>

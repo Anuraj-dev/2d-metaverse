@@ -27,4 +27,7 @@ export interface SocketData {
    *  it — set on join and connection recovery (the client may have kept walking
    *  while its buffered moves were held). */
   moveJustEntered?: boolean;
+  /** Whether the anchor was last inside `currentRoomId`'s interior (meeting
+   *  occupancy); undefined until the first move after admission. */
+  inRoomInterior?: boolean;
 }

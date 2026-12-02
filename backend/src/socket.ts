@@ -18,6 +18,7 @@ import {
   joinSchema,
   knockSchema,
   meetingChatSchema,
+  meetingSignalSchema,
   moveSchema,
   seatSitSchema,
   socketAuthSchema,
@@ -30,14 +31,20 @@ import { blocks } from "./block-cache.js";
 import { config } from "./config.js";
 import { getGeometryManifest } from "./geometry.js";
 import { createWalkability, validateMove, type Walkability } from "./movement.js";
-import { PROXIMITY_TOLERANCE_TILES, nearRoomDoor, nearSeat } from "./proximity.js";
+import {
+  PROXIMITY_TOLERANCE_TILES,
+  admissionInteriorFlag,
+  insideRoom,
+  nearRoomDoor,
+  nearSeat,
+} from "./proximity.js";
 import { childLogger } from "./logger.js";
 import { getRoom, getSeatIds, getSpace, getSuspension, seatExists, spaceExists } from "./repository.js";
 import { isSuspended } from "./suspension.js";
 import { checkRateLimit, isRateLimitExceeded, redis, storeReportableMessage } from "./redis.js";
 import { sitPlayer, standPlayer } from "./seat-store.js";
+import { createKeyedQueue } from "./keyed-queue.js";
 import { createMeetingManager, type MeetingManager } from "./meeting-manager.js";
-import type { RoomMeetingSnapshot } from "./meeting.js";
 import { createBoardManager } from "./board-manager.js";
 import { createRoomAdminManager, type RoomAdminManager, type RoomAdminSnapshot } from "./room-admin-manager.js";
 import type { SeatRef } from "./seat-key.js";
@@ -56,6 +63,8 @@ const WHISPER_LIMIT = RATE_LIMITS.whisperLimit;
 const WHISPER_WINDOW_SECONDS = RATE_LIMITS.whisperWindowSeconds;
 const MEETING_CHAT_LIMIT = RATE_LIMITS.meetingChatLimit;
 const MEETING_CHAT_WINDOW_SECONDS = RATE_LIMITS.meetingChatWindowSeconds;
+const MEETING_SIGNAL_LIMIT = RATE_LIMITS.meetingSignalLimit;
+const MEETING_SIGNAL_WINDOW_SECONDS = RATE_LIMITS.meetingSignalWindowSeconds;
 // Validated in parse-config.ts (positive finite integers; defaults 4s / 10s).
 // Integration tests shrink them via env to exercise the timing paths quickly.
 const LEAVE_GRACE_MS = config.LEAVE_GRACE_MS;
@@ -96,6 +105,21 @@ const boardKey = (spaceId: string, tableId: string) => `board:${spaceId}:${table
 const roomAdminKey = (roomId: string) => `room-admin:${roomId}`;
 const pendingLeaves = new Map<string, NodeJS.Timeout>();
 const activeSockets = new Map<string, GameSocket>();
+// Per-player serialization of seat changes and the media evictions they imply:
+// a re-sit waits for the stand (and its LiveKit eviction) ahead of it, so a late
+// eviction can never kick the player's new media connection or undo the sit.
+const playerOps = createKeyedQueue();
+/**
+ * Client seat requests a player may have queued or running at once (one in
+ * flight plus a quick stand→sit behind it). Further requests are dropped while
+ * a stalled LiveKit call holds the chain; evictions are never counted or dropped.
+ */
+const MAX_PENDING_SEAT_REQUESTS = 3;
+
+/** Evict `identity` from a LiveKit room, ordered on the player's chain. */
+function evictMedia(playerId: string, roomName: string): Promise<void> {
+  return playerOps.run(playerId, () => removeMediaParticipant(roomName, playerId));
+}
 
 /**
  * Immediately drop a user's live session (PRD 25.14). Called when a moderator
@@ -156,17 +180,24 @@ async function leaveCurrentRoom(
   socket: GameSocket,
   meetings: MeetingManager,
   roomAdmins: RoomAdminManager,
-): Promise<void> {
+  // A replaced session (page reload) steps out but keeps a reclaim on its place.
+  how: "leave" | "session-replaced" = "leave",
+): Promise<{ evicted: Promise<void> }> {
   const { currentRoomId, playerId } = socket.data;
-  if (!currentRoomId || !playerId) return;
+  if (!currentRoomId || !playerId) return { evicted: Promise.resolve() };
   await socket.leave(roomChannel(currentRoomId));
   delete socket.data.currentRoomId;
+  delete socket.data.inRoomInterior;
   await redis.del(`room-access:${playerId}:${currentRoomId}`);
-  // A client must not remain connected to a room after its socket membership ends.
-  await removeMediaParticipant(`room:${currentRoomId}`, playerId);
+  // Access is revoked: hand off at once — never behind a slow LiveKit call.
   meetings.dispatch(currentRoomId, { type: "leave", playerId });
   // Room-access succession: the leaver may be the admin (promote next occupant).
-  roomAdmins.dispatch(currentRoomId, { type: "leave", playerId });
+  roomAdmins.dispatch(currentRoomId, { type: how, playerId });
+  // A client must not remain connected to a room after its socket membership
+  // ends. The eviction is ordered on the player's chain, ahead of any later
+  // sit — and so of any new room-media token — rather than ahead of the
+  // hand-off.
+  return { evicted: evictMedia(playerId, `room:${currentRoomId}`) };
 }
 
 /** Players holding one of the room's seats right now (Redis seat keys). */
@@ -189,14 +220,25 @@ export function createGameServer(httpServer: HttpServer) {
   // room zone) + Redis seat keys (who is seated) and broadcasts room-scoped.
   const meetings = createMeetingManager({
     countdownMs: config.MEETING_COUNTDOWN_MS,
-    getSnapshot: async (roomId): Promise<RoomMeetingSnapshot> => {
+    getSeated: seatedIn,
+    // Synchronous by contract: the manager samples this after the seat read
+    // resolves, in the same tick it applies the transition.
+    getOccupants: (roomId) => {
       const socketIds = io.sockets.adapter.rooms.get(roomChannel(roomId)) ?? new Set<string>();
       const occupants: string[] = [];
+      const interiors = getGeometryManifest().rooms;
       for (const socketId of socketIds) {
-        const memberId = io.sockets.sockets.get(socketId)?.data.playerId;
-        if (memberId) occupants.push(memberId);
+        const data = io.sockets.sockets.get(socketId)?.data;
+        const memberId = data?.playerId;
+        if (!memberId) continue;
+        // Only members standing INSIDE the room count: an approved knocker still
+        // at the door (or a backgrounded tab that never walked in) must not
+        // block the meeting for everyone seated. No anchor / no interior
+        // geometry falls back to counting the member (the old behaviour).
+        const inside = data.moveAnchor ? insideRoom(data.moveAnchor, interiors, roomId) : null;
+        if (inside !== false) occupants.push(memberId);
       }
-      return { occupants, seated: await seatedIn(roomId) };
+      return occupants;
     },
     resolveName: (playerId) => activeSockets.get(playerId)?.data.username ?? playerId,
     broadcast: (roomId, event, ...payload) => {
@@ -214,6 +256,10 @@ export function createGameServer(httpServer: HttpServer) {
     sendToPlayer: (playerId, event, ...payload) => activeSockets.get(playerId)?.emit(event, ...payload),
     // Block filtering for in-meeting chat (PRD 25.13), both directions.
     canDeliver: (senderId, recipientId) => !blocks.isBlockedPair(senderId, recipientId),
+    // Relay-time room check: a participant id whose CURRENT session is not in
+    // the room (replaced by a fresh login that respawned in the world) neither
+    // sends nor receives the meeting's traffic.
+    inRoom: (playerId, roomId) => activeSockets.get(playerId)?.data.currentRoomId === roomId,
     log: childLogger({ module: "meeting" }),
   });
 
@@ -260,19 +306,30 @@ export function createGameServer(httpServer: HttpServer) {
   // channel (door visibility), and individual sockets (knock results, capacity).
   const roomAdmins: RoomAdminManager = createRoomAdminManager({
     knockTimeoutMs: config.KNOCK_TIMEOUT_MS,
+    reclaimMs: config.ROOM_RECLAIM_MS,
     getRoomContext: async (roomId) => {
       const room = await getRoom(roomId);
       return room ? { capacity: room.capacity, spaceId: room.spaceId } : null;
     },
+    isCurrentSession: (playerId, sessionId) => activeSockets.get(playerId)?.id === sessionId,
     resolveName: (playerId) => activeSockets.get(playerId)?.data.username ?? playerId,
-    admit: async (roomId, playerId, _asAdmin) => {
+    admit: async (roomId, playerId, _asAdmin, sessionId) => {
       const socket = activeSockets.get(playerId);
       const spaceId = socket?.data.spaceId;
-      if (!socket || !spaceId) return;
+      // Admission lands only on the session that knocked — never on a fresh
+      // login that replaced it while the knock was queued.
+      if (!socket || !spaceId || (sessionId !== undefined && socket.id !== sessionId)) return false;
       if (socket.data.currentRoomId && socket.data.currentRoomId !== roomId) {
         await leaveCurrentRoom(socket, meetings, roomAdmins);
       }
       socket.data.currentRoomId = roomId;
+      // Seed the interior flag from where the visitor stands NOW: an open door
+      // lets them walk in before this admission runs, and the admission
+      // snapshot counts them inside — so their first move back out to the
+      // doorway must register as a zone change (an unset flag reads "outside").
+      const inside = admissionInteriorFlag(socket.data.moveAnchor, getGeometryManifest().rooms, roomId);
+      if (inside === null) delete socket.data.inRoomInterior;
+      else socket.data.inRoomInterior = inside;
       await socket.join(roomChannel(roomId));
       await redis.set(`room-access:${playerId}:${roomId}`, "1", { EX: 8 * 60 * 60 });
       // World and private-room media are mutually exclusive: evict any world seat.
@@ -280,11 +337,28 @@ export function createGameServer(httpServer: HttpServer) {
       // A fresh (unseated) entry cancels a pending meeting countdown; a seated
       // re-entry (reconnect within grace) must not.
       const existingSeat = await redis.get(`player-seat:${playerId}`);
+      // The session may have been replaced (reload) or expired during the
+      // awaits above, after its release already revoked room access. Undo what
+      // this admission wrote so the grant can never outlive the session it was
+      // for, and report failure: the manager then sends no reply (which would
+      // reach the replacement by player id) and returns the reclaim. The
+      // manager re-checks the session before replying, covering a replacement
+      // landing after this check.
+      if (activeSockets.get(playerId) !== socket) {
+        if (socket.data.currentRoomId === roomId) {
+          delete socket.data.currentRoomId;
+          delete socket.data.inRoomInterior;
+        }
+        await socket.leave(roomChannel(roomId));
+        await redis.del(`room-access:${playerId}:${roomId}`);
+        return false;
+      }
       if (!(existingSeat?.startsWith(`seat:${roomId}:`) ?? false)) {
         meetings.dispatch(roomId, { type: "enter", playerId });
       }
       // Entering a private room moves the student out of "world" — refresh arrival.
       refreshPresence(spaceId);
+      return true;
     },
     toRoom: (roomId, event, ...payload) => io.to(roomChannel(roomId)).emit(event, ...payload),
     toSpace: (spaceId, event, ...payload) => io.to(spaceChannel(spaceId)).emit(event, ...payload),
@@ -357,6 +431,33 @@ export function createGameServer(httpServer: HttpServer) {
     void gatherSpacePresence(spaceId)
       .then((snapshot) => io.to(spaceChannel(spaceId)).emit("presence-snapshot", snapshot))
       .catch((error: unknown) => presenceLog.error({ err: error, spaceId }, "presence refresh failed"));
+  }
+
+  /**
+   * Reconcile a session superseded by a fresh login (not a recovery): stand it
+   * from any seat and take it out of its room (channel, meeting, media,
+   * room-access grant) so the replaced socket gets no further room or meeting
+   * traffic — its grace cleanup is canceled by the new join and would no-op
+   * anyway once presence names the new connection. In the room-access machine
+   * this is a `session-replaced` step-out, not a leave: adminship hands off at
+   * once (no one is left knocking at a door nobody can answer), but the player
+   * keeps a reclaim so a reload walks straight back in and retakes admin.
+   *
+   * Every state hand-off (seat, meeting, room access) is dispatched before any
+   * LiveKit eviction: those run afterwards on the player's chain, so a slow
+   * media server can delay neither the succession nor this join, yet still
+   * lands before the new session can sit (and so join room media) again.
+   */
+  async function releaseReplacedSession(previous: GameSocket, playerId: string): Promise<void> {
+    const freed = await standPlayer(playerId);
+    const previousSpaceId = previous.data.spaceId;
+    if (previousSpaceId) broadcastFreedSeat(io, previousSpaceId, freed);
+    if (freed) meetings.dispatch(freed.roomId, { type: "stand", playerId });
+    const { knockRoomId, currentRoomId } = previous.data;
+    await leaveCurrentRoom(previous, meetings, roomAdmins, "session-replaced");
+    if (knockRoomId && knockRoomId !== currentRoomId) roomAdmins.dispatch(knockRoomId, { type: "leave", playerId });
+    delete previous.data.knockRoomId;
+    if (freed && freed.roomId !== currentRoomId) void evictMedia(playerId, `room:${freed.roomId}`);
   }
 
   io.use((socket, next) => {
@@ -461,6 +562,10 @@ export function createGameServer(httpServer: HttpServer) {
       const pending = pendingLeaves.get(userId);
       if (pending) clearTimeout(pending);
       pendingLeaves.delete(userId);
+      // The canceled grace cleanup would have released the old session's seat
+      // and room; this fresh session respawns in the world, so release them now
+      // or the old meeting keeps a phantom participant (and its traffic).
+      if (previousSocket && previousSocket.id !== socket.id) await releaseReplacedSession(previousSocket, userId);
 
       socket.data.playerId = userId;
       socket.data.spaceId = parsed.data.spaceId;
@@ -533,6 +638,16 @@ export function createGameServer(httpServer: HttpServer) {
       }
 
       socket.data.moveAnchor = { x: parsed.data.x, y: parsed.data.y, dir: parsed.data.dir, at: now };
+      // Meeting occupancy follows the room INTERIOR: when a room member crosses
+      // its boundary (door → inside, or back out), let the trigger re-check.
+      const roomNow = socket.data.currentRoomId;
+      if (roomNow) {
+        const inside = insideRoom(socket.data.moveAnchor, manifest.rooms, roomNow);
+        if (inside !== null && inside !== (socket.data.inRoomInterior ?? false)) {
+          socket.data.inRoomInterior = inside;
+          meetings.dispatch(roomNow, { type: "zone-change", playerId });
+        }
+      }
       const state = { id: playerId, name: username, ...parsed.data, connectionId: socket.id };
       await redis.hSet(`presence:${spaceId}`, playerId, JSON.stringify(state));
       socket.to(spaceChannel(spaceId)).emit("player-moved", { id: playerId, ...parsed.data });
@@ -590,7 +705,25 @@ export function createGameServer(httpServer: HttpServer) {
         socket.emit("chat-cooldown", { scope: "meeting", retryAfterMs: limited.retryAfterMs });
         return;
       }
-      meetings.chat(currentRoomId, playerId, parsed.data.text);
+      // Re-checked when the queued relay runs: the line is dropped if this
+      // socket has since been replaced by a fresh session.
+      meetings.chat(currentRoomId, playerId, parsed.data.text, () => activeSockets.get(playerId) === socket);
+    }));
+
+    // In-meeting reactions + raised hands: same scoping as meeting chat (the
+    // manager gates on the live participant set and fans out per participant).
+    // Over-limit signals are dropped silently — they are ephemeral flourishes.
+    socket.on("meeting-signal", safeHandler("meeting-signal", async (payload) => {
+      const parsed = meetingSignalSchema.safeParse(payload);
+      const { playerId, currentRoomId } = socket.data;
+      if (!parsed.success || !playerId || !currentRoomId) return;
+      const limited = await checkRateLimit(
+        `meeting-signal:${playerId}`,
+        MEETING_SIGNAL_LIMIT,
+        MEETING_SIGNAL_WINDOW_SECONDS,
+      );
+      if (limited.exceeded) return;
+      meetings.signal(currentRoomId, playerId, parsed.data, () => activeSockets.get(playerId) === socket);
     }));
 
     socket.on("whisper", safeHandler("whisper", async (payload) => {
@@ -659,7 +792,9 @@ export function createGameServer(httpServer: HttpServer) {
       // Anti-harassment: cap knock attempts per player+room.
       if (await isRateLimitExceeded(`knock:${playerId}:${room.id}`, KNOCK_LIMIT, KNOCK_WINDOW_SECONDS)) return;
       socket.data.knockRoomId = room.id;
-      roomAdmins.dispatch(room.id, { type: "knock", playerId });
+      // Bound to this session: a reload replacing it before the knock is
+      // processed must not admit the replacement.
+      roomAdmins.dispatch(room.id, { type: "knock", playerId }, socket.id);
     }));
 
     socket.on("cancel-knock", safeHandler("cancel-knock", (payload) => {
@@ -693,7 +828,7 @@ export function createGameServer(httpServer: HttpServer) {
 
     socket.on("room-leave", safeHandler("room-leave", async () => {
       const { spaceId } = socket.data;
-      await leaveCurrentRoom(socket, meetings, roomAdmins);
+      await (await leaveCurrentRoom(socket, meetings, roomAdmins)).evicted;
       // Leaving a room returns the student to the open world — refresh arrival.
       if (spaceId) refreshPresence(spaceId);
     }));
@@ -702,58 +837,82 @@ export function createGameServer(httpServer: HttpServer) {
       const parsed = seatSitSchema.safeParse(payload);
       const { playerId, spaceId } = socket.data;
       if (!parsed.success || !playerId || !spaceId) return;
-      const room = await getRoom(parsed.data.roomId);
-      if (!room || room.spaceId !== spaceId || !(await seatExists(room.id, parsed.data.seatId))) return;
+      // Serialized with this player's other seat changes: a sit right after a
+      // stand waits for that stand's meeting transition and media eviction.
+      const work = playerOps.runBounded(playerId, MAX_PENDING_SEAT_REQUESTS, async () => {
+        // Queued work belongs to this socket only: once it is no longer the
+        // player's live session (grace expired, or a reload replaced it), the
+        // request must not act on a fresh session's grant.
+        if (activeSockets.get(playerId) !== socket) return;
+        const room = await getRoom(parsed.data.roomId);
+        if (!room || room.spaceId !== spaceId || !(await seatExists(room.id, parsed.data.seatId))) return;
 
-      // Authoritative sit gate (PRD 25.23): acquiring a private seat requires
-      // server-tracked current-room membership (the socket's joined room, NOT a
-      // client-claimed roomId), a live access grant, AND anchor proximity to the
-      // seat coordinate. Each failure is a TYPED `seat-denied` (never a silent
-      // drop) so a spoofed client cannot phantom-sit and honest UI never hangs.
-      // Ordered cheapest-first; membership catches the "claiming a room I never
-      // entered / left" case before any geometry work.
-      const denySeat = (reason: "not-in-room" | "no-access" | "too-far"): void => {
-        log.child({ module: "proximity" }).warn(
-          { event: "seat_denied", reason, roomId: room.id, seatId: parsed.data.seatId },
-          "seat-sit rejected",
+        // Authoritative sit gate (PRD 25.23): acquiring a private seat requires
+        // server-tracked current-room membership (the socket's joined room, NOT a
+        // client-claimed roomId), a live access grant, AND anchor proximity to the
+        // seat coordinate. Each failure is a TYPED `seat-denied` (never a silent
+        // drop) so a spoofed client cannot phantom-sit and honest UI never hangs.
+        // Ordered cheapest-first; membership catches the "claiming a room I never
+        // entered / left" case before any geometry work.
+        const denySeat = (reason: "not-in-room" | "no-access" | "too-far"): void => {
+          log.child({ module: "proximity" }).warn(
+            { event: "seat_denied", reason, roomId: room.id, seatId: parsed.data.seatId },
+            "seat-sit rejected",
+          );
+          socket.emit("seat-denied", { roomId: room.id, seatId: parsed.data.seatId, reason });
+        };
+        if (socket.data.currentRoomId !== room.id) return denySeat("not-in-room");
+        if (!(await redis.exists(`room-access:${playerId}:${room.id}`))) return denySeat("no-access");
+        const manifest = getGeometryManifest();
+        const seat = manifest.seats.find(
+          (s) => s.roomId === room.id && s.seatId === parsed.data.seatId,
         );
-        socket.emit("seat-denied", { roomId: room.id, seatId: parsed.data.seatId, reason });
-      };
-      if (socket.data.currentRoomId !== room.id) return denySeat("not-in-room");
-      if (!(await redis.exists(`room-access:${playerId}:${room.id}`))) return denySeat("no-access");
-      const manifest = getGeometryManifest();
-      const seat = manifest.seats.find(
-        (s) => s.roomId === room.id && s.seatId === parsed.data.seatId,
-      );
-      const anchor = socket.data.moveAnchor ?? { x: SPAWN_X, y: SPAWN_Y };
-      const tolerance = PROXIMITY_TOLERANCE_TILES * manifest.tile.size;
-      if (!seat || !nearSeat(anchor, seat, manifest.tile.size, tolerance)) return denySeat("too-far");
+        const anchor = socket.data.moveAnchor ?? { x: SPAWN_X, y: SPAWN_Y };
+        const tolerance = PROXIMITY_TOLERANCE_TILES * manifest.tile.size;
+        if (!seat || !nearSeat(anchor, seat, manifest.tile.size, tolerance)) return denySeat("too-far");
+        if (activeSockets.get(playerId) !== socket) return;
 
-      const result = await sitPlayer(playerId, room.id, parsed.data.seatId);
-      if (!result.ok) {
-        socket.emit("seat-update", { roomId: room.id, seatId: parsed.data.seatId, playerId: result.occupant });
+        const result = await sitPlayer(playerId, room.id, parsed.data.seatId);
+        if (!result.ok) {
+          socket.emit("seat-update", { roomId: room.id, seatId: parsed.data.seatId, playerId: result.occupant });
+          return;
+        }
+        if (result.previous && (result.previous.roomId !== room.id || result.previous.seatId !== parsed.data.seatId)) {
+          broadcastFreedSeat(io, spaceId, result.previous);
+          if (result.previous.roomId !== room.id) {
+            meetings.dispatch(result.previous.roomId, { type: "stand", playerId });
+            await removeMediaParticipant(`room:${result.previous.roomId}`, playerId);
+          }
+        }
+        io.to(spaceChannel(spaceId)).emit("seat-update", { roomId: room.id, seatId: parsed.data.seatId, playerId });
+        meetings.dispatch(room.id, { type: "sit", playerId });
+      });
+      if (!work) {
+        log.warn({ event: "seat_request_dropped", kind: "sit" }, "seat request backlog full");
         return;
       }
-      if (result.previous && (result.previous.roomId !== room.id || result.previous.seatId !== parsed.data.seatId)) {
-        broadcastFreedSeat(io, spaceId, result.previous);
-        if (result.previous.roomId !== room.id) {
-          await removeMediaParticipant(`room:${result.previous.roomId}`, playerId);
-          meetings.dispatch(result.previous.roomId, { type: "stand", playerId });
-        }
-      }
-      io.to(spaceChannel(spaceId)).emit("seat-update", { roomId: room.id, seatId: parsed.data.seatId, playerId });
-      meetings.dispatch(room.id, { type: "sit", playerId });
+      await work;
     }));
 
     socket.on("seat-stand", safeHandler("seat-stand", async () => {
       const { playerId, spaceId } = socket.data;
       if (!playerId || !spaceId) return;
-      const previous = await standPlayer(playerId);
-      broadcastFreedSeat(io, spaceId, previous);
-      if (previous) {
-        await removeMediaParticipant(`room:${previous.roomId}`, playerId);
-        meetings.dispatch(previous.roomId, { type: "stand", playerId });
+      // Serialized per player (see seat-sit): the meeting stand is dispatched as
+      // soon as the seat frees, and a following sit waits for the eviction.
+      const work = playerOps.runBounded(playerId, MAX_PENDING_SEAT_REQUESTS, async () => {
+        if (activeSockets.get(playerId) !== socket) return; // see seat-sit
+        const previous = await standPlayer(playerId);
+        broadcastFreedSeat(io, spaceId, previous);
+        if (previous) {
+          meetings.dispatch(previous.roomId, { type: "stand", playerId });
+          await removeMediaParticipant(`room:${previous.roomId}`, playerId);
+        }
+      });
+      if (!work) {
+        log.warn({ event: "seat_request_dropped", kind: "stand" }, "seat request backlog full");
+        return;
       }
+      await work;
     }));
 
     socket.on("board-sit", safeHandler("board-sit", (payload) => {

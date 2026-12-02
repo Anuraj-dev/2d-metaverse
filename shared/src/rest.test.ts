@@ -45,6 +45,8 @@ describe("auth failure response", () => {
     expect(authFailureResponseSchema.safeParse({ error: "validation", field: "password", reason: "too-long" }).success).toBe(true);
     expect(authFailureResponseSchema.safeParse({ error: "username-taken" }).success).toBe(true);
     expect(authFailureResponseSchema.safeParse({ error: "invalid-credentials" }).success).toBe(true);
+    expect(authFailureResponseSchema.safeParse({ error: "account-not-found" }).success).toBe(true);
+    expect(authFailureResponseSchema.safeParse({ error: "account-not-found", username: "ada" }).success).toBe(false);
     expect(
       authFailureResponseSchema.safeParse({ error: "rate-limited", retryAfterSeconds: 60 }).success,
     ).toBe(true);

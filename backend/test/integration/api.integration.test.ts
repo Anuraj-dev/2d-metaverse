@@ -100,8 +100,9 @@ describe("signin", () => {
     const { username } = await createUser(base, "si2");
     const before = new Date();
     const result = await api(base, "/api/v1/signin", { body: { username, password: "wrong-password-123" } });
-    expect(result.status).toBe(401);
-    expect(result.json.error).toBe("invalid-credentials");
+    // An existing account with a wrong password stays `invalid-credentials`,
+    // distinct from the unknown-account outcome below.
+    expect(result).toEqual({ status: 401, json: { error: "invalid-credentials" } });
 
     const recorded = await pool.query<{
       event_id: string;
@@ -125,11 +126,22 @@ describe("signin", () => {
     expect(event?.expires_at.getTime()).toBeGreaterThan(event?.occurred_at.getTime() ?? 0);
   });
 
-  it("rejects an unknown user with 401", async () => {
+  it("reports an unknown account distinctly so the client can steer to sign up", async () => {
+    const before = new Date();
     const result = await api(base, "/api/v1/signin", {
       body: { username: uniqueName("ghost"), password: TEST_PASSWORD }
     });
-    expect(result.status).toBe(401);
+    expect(result.status).toBe(404);
+    // Bounded body: the username is never reflected back.
+    expect(result.json).toEqual({ error: "account-not-found" });
+
+    const recorded = await pool.query<{ properties: Record<string, unknown> }>(
+      `SELECT properties FROM analytics_events
+       WHERE event_name = 'signin-outcome' AND occurred_at >= $1
+       ORDER BY occurred_at DESC LIMIT 1`,
+      [before],
+    );
+    expect(recorded.rows[0]?.properties).toEqual({ result: "account-not-found" });
   });
 
   it("records malformed JSON as validation without retaining its body", async () => {
@@ -614,10 +626,11 @@ describe("auth rate limiting", () => {
       results.push(await api(base, "/api/v1/signin", { body }));
     }
     // Earlier tests consumed part of the window, so the flip point varies —
-    // but every response is 401/429, a 429 must appear by request 41, and the
-    // limiter never un-trips mid-window.
+    // but every response is 404 (unknown account) or 429, a 429 must appear by
+    // request 41, and the limiter never un-trips mid-window — the distinct
+    // unknown-account outcome stays behind the same auth limiter.
     const statuses = results.map((result) => result.status);
-    expect(statuses.every((status) => status === 401 || status === 429)).toBe(true);
+    expect(statuses.every((status) => status === 404 || status === 429)).toBe(true);
     expect(statuses.at(-1)).toBe(429);
     const firstLimited = statuses.indexOf(429);
     expect(statuses.slice(firstLimited).every((status) => status === 429)).toBe(true);

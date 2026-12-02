@@ -30,7 +30,8 @@ import {
 import { seatTransition } from "../seatDoor";
 import { buildPresenterSeat, canPresenterSit, presenterSit, presenterStandFrom, type PresenterSeatSpec } from "../presenterSeat";
 import { doorPassable, shouldAnnounceKnock, type RoomOpenState } from "../roomAccess";
-import { CINEMATIC_IDLE, cancelPortal, runPortalCinematic } from "../portalCinematic";
+import { CINEMATIC_IDLE, cancelPortal, runPortalCinematic, startPortalZoom } from "../portalCinematic";
+import { portalExitFlourish } from "../portalReveal";
 import { interpolateStep } from "../interpolation";
 import { reconcilePresence } from "../connectionState";
 import { interactAction } from "../interaction";
@@ -38,21 +39,22 @@ import { initOnAir, stepOnAir, type OnAirEffect, type OnAirInput, type OnAirStat
 import { positionsEmitDue, moveSendDue } from "../throttle";
 import { tintForHour } from "../dayNight";
 import { CANVAS_FONT_FAMILY } from "../uiFont";
+import { DOOR_PLATE_COLORS, doorPlateAnchor, doorPlateView } from "../doorPlate";
+import { layoutLabels, type LabelBox } from "../labelLayout";
 import { terrainFromTiledMap, type TiledMapLike } from "../../ui/minimapTerrain";
 import { ListenerScope } from "../listenerScope";
 import { isReducedMotion } from "../../ui/reducedMotionBridge";
 
 const ZOOM = 2.2;
-// Portal Phase A (PRD 10): camera punch-in toward the table over ~350ms. The
+// Portal Phase A (PRD 10): camera punch-in toward the table over ~300ms. The
 // factor multiplies the base zoom (the spec's "zoomTo ~2.4" would be a barely
-// visible 9% step from the base 2.2 as an absolute value).
+// visible 9% step from the base 2.2 as an absolute value). It overlaps the
+// React ring's charge (game/portalReveal.ts PORTAL_CHARGE_MS).
 const PORTAL_ZOOM_FACTOR = 2.4;
-const PORTAL_MS = 350;
-// Fade runs slower than the zoom so the captured frame is dimmed, not black:
-// at the 350ms capture point a (PORTAL_MS * 3)-long fade sits at ~33%.
-const PORTAL_FADE_MS = PORTAL_MS * 3;
-// A renderer snapshot is asynchronous; if a driver quirk stalls it, the portal
-// must still hand off (with no backdrop image) rather than hang the sequencer.
+const PORTAL_MS = 300;
+// The peak frame is copied on the next post-render; if that never comes (a
+// lost context, a hidden tab), the portal must still hand off (with no
+// backdrop) rather than hang the sequencer.
 const SNAPSHOT_TIMEOUT_MS = 400;
 
 // Wayfinding signage (PRD 24). Ground labels paint flat on the paving below
@@ -130,6 +132,20 @@ export default class WorldScene extends Phaser.Scene {
   >();
 
   private doors: DoorZone[] = [];
+  /** Live floor plates outside each private-room door (number + status). */
+  private doorPlates = new Map<
+    string,
+    {
+      gfx: Phaser.GameObjects.Graphics;
+      num: Phaser.GameObjects.Text;
+      text: Phaser.GameObjects.Text;
+      x: number;
+      y: number;
+      align: "center" | "right";
+    }
+  >();
+  /** Presence snapshot per room: occupants + meeting running (door plates). */
+  private roomPresence = new Map<string, { count: number; meeting: boolean }>();
   private doorSprites = new Map<string, Phaser.GameObjects.Sprite>();
   private openDoors = new Set<string>();
   /** Latest broadcast allow-all/capacity per room (PRD 14 door visibility). */
@@ -169,6 +185,8 @@ export default class WorldScene extends Phaser.Scene {
   // green foot glow under whichever of those players is currently on screen.
   private speakingIds = new Set<string>();
   private speakingGfx!: Phaser.GameObjects.Graphics;
+  /** Above-nameplate "talking" badges (drawn over labels, depth 10000). */
+  private speakingBadgeGfx!: Phaser.GameObjects.Graphics;
   // Fullscreen map open (PRD 20): movement keys are captured while it is up.
   private mapOpen = false;
   private boardSeats: BoardSeat[] = [];
@@ -285,6 +303,7 @@ export default class WorldScene extends Phaser.Scene {
 
     this.buildFurniture();
     this.buildSigns(map);
+    this.buildDoorPlates();
     this.setupAmbience(map);
     this.setupAreaDim(map);
     this.emitWorldInfo(map);
@@ -292,6 +311,7 @@ export default class WorldScene extends Phaser.Scene {
     this.playerLabel = this.makeLabel("You");
     // Below sprites (which depth-sort by y) so a speaking ring reads as a floor glow.
     this.speakingGfx = this.add.graphics().setDepth(1);
+    this.speakingBadgeGfx = this.add.graphics().setDepth(10000);
 
     // Phaser enables the keyboard plugin by default (game config `input.keyboard`),
     // so it is present once the scene boots in a browser; guard rather than assert
@@ -504,6 +524,65 @@ export default class WorldScene extends Phaser.Scene {
         this.buildGroundLabel(x, y, label, prop(o, "dir"));
       }
     }
+  }
+
+  /** One floor plate per private room, outside its door: a coloured number
+   *  badge + a short live status ("Knock · 3/8", "Meeting · 5/5"). Painted at
+   *  ground depth like the other signage, so avatars always walk over it and it
+   *  never covers anyone; it sits beside the doorway, never on it. Content is
+   *  the pure `doorPlateView`; this only paints. */
+  private buildDoorPlates() {
+    const seen = new Set<string>();
+    for (const door of this.doors) {
+      if (seen.has(door.roomId)) continue;
+      seen.add(door.roomId);
+      const room = this.roomAreas.find((a) => a.roomId === door.roomId)?.rect;
+      const { x, y, align } = doorPlateAnchor(door.rect, room);
+      const gfx = this.add.graphics().setDepth(SIGN_GROUND_DEPTH);
+      const style = { fontFamily: CANVAS_FONT_FAMILY, resolution: 3 } as const;
+      const num = this.add
+        .text(0, y, "", { ...style, fontSize: "8px", fontStyle: "bold", color: "#fff8df" })
+        .setOrigin(0.5, 0.5)
+        .setDepth(SIGN_GROUND_DEPTH + 0.1);
+      const text = this.add
+        .text(0, y, "", { ...style, fontSize: "7px", fontStyle: "bold", color: "#382718" })
+        .setOrigin(0, 0.5)
+        .setDepth(SIGN_GROUND_DEPTH + 0.1);
+      this.doorPlates.set(door.roomId, { gfx, num, text, x, y, align });
+      this.refreshDoorPlate(door.roomId);
+    }
+  }
+
+  private refreshDoorPlate(roomId: string) {
+    const plate = this.doorPlates.get(roomId);
+    if (!plate) return;
+    const presence = this.roomPresence.get(roomId);
+    const view = doorPlateView({
+      roomId,
+      capacity: this.seats.filter((s) => s.roomId === roomId).length,
+      count: presence?.count ?? 0,
+      meeting: presence?.meeting ?? false,
+      open: this.roomOpenState.get(roomId),
+    });
+    plate.num.setText(view.number);
+    plate.text.setText(view.text);
+    const badge = 11;
+    const pad = 3;
+    const width = badge + pad + Math.ceil(plate.text.width) + pad + 2;
+    const left = Math.round(plate.align === "right" ? plate.x - width : plate.x - width / 2);
+    const top = Math.round(plate.y - 6.5);
+    const g = plate.gfx;
+    g.clear();
+    g.fillStyle(0x4c2e1e, 0.55); // hard pixel shadow
+    g.fillRect(left + 1, top + 1, width, 13);
+    g.fillStyle(0xf3e6b2, 1);
+    g.fillRect(left, top, width, 13);
+    g.lineStyle(1, 0x754525, 1);
+    g.strokeRect(left + 0.5, top + 0.5, width - 1, 12);
+    g.fillStyle(DOOR_PLATE_COLORS[view.tone], 1);
+    g.fillRect(left + 1, top + 1, badge, 11);
+    plate.num.setPosition(left + 1 + badge / 2, plate.y);
+    plate.text.setPosition(left + 1 + badge + pad, plate.y);
   }
 
   /** Directional ground text: dark label + arrow glyph painted flat on the
@@ -844,6 +923,22 @@ export default class WorldScene extends Phaser.Scene {
         }
       }),
     );
+    // Door plates: occupancy + live meeting per room from the server's
+    // presence read model (the same snapshot the arrival panel uses).
+    this.listeners.own(
+      this.net.on(
+        "presence-snapshot",
+        (p: { activeSpaces: { kind: string; id: string; count: number }[] }) => {
+          const next = new Map<string, { count: number; meeting: boolean }>();
+          for (const sp of p.activeSpaces) {
+            if (sp.kind === "room" || sp.kind === "meeting") next.set(sp.id, { count: sp.count, meeting: sp.kind === "meeting" });
+          }
+          const changed = new Set([...this.roomPresence.keys(), ...next.keys()]);
+          this.roomPresence = next;
+          for (const id of changed) this.refreshDoorPlate(id);
+        },
+      ),
+    );
     // Door visibility follows the room's open state for everyone near it.
     this.listeners.own(
       this.net.on(
@@ -851,6 +946,7 @@ export default class WorldScene extends Phaser.Scene {
         (p: { roomId: string; allowAll: boolean; atCapacity: boolean }) => {
           this.roomOpenState.set(p.roomId, { allowAll: p.allowAll, atCapacity: p.atCapacity });
           this.refreshDoor(p.roomId);
+          this.refreshDoorPlate(p.roomId);
         },
       ),
     );
@@ -1222,26 +1318,62 @@ export default class WorldScene extends Phaser.Scene {
     });
   }
 
+  /** Nameplates above heads; overlapping ones (players standing close) are
+   *  stacked by the pure `layoutLabels` so every name stays readable. */
   private updateLabels() {
-    this.playerLabel.setPosition(this.player.x, this.player.y - 20).setDepth(9999);
-    this.remotes.forEach((r) =>
-      r.label.setPosition(r.sprite.x, r.sprite.y - 20).setDepth(9999)
+    const boxes: LabelBox[] = [
+      { id: this.net.selfId || "self", x: this.player.x, y: this.player.y - 20, width: this.playerLabel.width },
+    ];
+    this.remotes.forEach((r, id) => {
+      if (r.label.visible) boxes.push({ id, x: r.sprite.x, y: r.sprite.y - 20, width: r.label.width });
+    });
+    const lift = boxes.length > 1 ? layoutLabels(boxes) : null;
+    this.playerLabel
+      .setPosition(this.player.x, this.player.y - 20 + (lift?.get(this.net.selfId || "self") ?? 0))
+      .setDepth(9999);
+    this.remotes.forEach((r, id) =>
+      r.label.setPosition(r.sprite.x, r.sprite.y - 20 + (lift?.get(id) ?? 0)).setDepth(9999)
     );
   }
 
-  /** Green foot glow under every active speaker currently on screen (PRD 20). The
-   *  pure `speakingRingIds` decides who; this only draws. */
+  /** Who is talking, readable at a glance (PRD 20): a pulsing green foot ring
+   *  under every active speaker on screen plus a small paper badge with bouncing
+   *  sound bars above their nameplate. The pure `speakingRingIds` decides who;
+   *  this only draws. */
   private drawSpeakingRings() {
     const present = new Set<string>([this.net.selfId, ...this.remotes.keys()]);
     const rings = speakingRingIds(this.speakingIds, present);
     this.speakingGfx.clear();
+    this.speakingBadgeGfx.clear();
     if (rings.size === 0) return;
-    this.speakingGfx.lineStyle(2.5, 0x7ee787, 0.95);
+    const t = this.time.now;
+    const pulse = 0.5 + 0.5 * Math.sin(t / 160);
     for (const id of rings) {
       const sprite =
         id === this.net.selfId ? this.player : this.remotes.get(id)?.sprite;
       if (!sprite) continue;
+      // Foot ring: a solid inner ring plus a soft pulsing outer one.
+      this.speakingGfx.lineStyle(3, 0x7ee787, 0.95);
       this.speakingGfx.strokeEllipse(sprite.x, sprite.y + 8, 34, 16);
+      this.speakingGfx.lineStyle(2, 0x7ee787, 0.25 + 0.4 * pulse);
+      this.speakingGfx.strokeEllipse(sprite.x, sprite.y + 8, 40 + 6 * pulse, 19 + 3 * pulse);
+      // Talking badge above the nameplate (labels sit at y - 20).
+      const bx = sprite.x;
+      // Sit on top of the nameplate wherever the label layout placed it.
+      const label = id === this.net.selfId ? this.playerLabel : this.remotes.get(id)?.label;
+      const by = (label?.y ?? sprite.y - 20) - 21;
+      const g = this.speakingBadgeGfx;
+      g.fillStyle(0x4c2e1e, 1);
+      g.fillRoundedRect(bx - 11 + 1, by - 7 + 1, 22, 14, 3);
+      g.fillStyle(0xf3e6b2, 1);
+      g.lineStyle(1.5, 0x754525, 1);
+      g.fillRoundedRect(bx - 11, by - 7, 22, 14, 3);
+      g.strokeRoundedRect(bx - 11, by - 7, 22, 14, 3);
+      g.fillStyle(0x557f32, 1);
+      for (let i = 0; i < 3; i += 1) {
+        const h = 3 + 6 * (0.5 + 0.5 * Math.sin(t / 110 + i * 1.7));
+        g.fillRect(bx - 6 + i * 5, by + 4 - h, 3, h);
+      }
     }
   }
 
@@ -1590,7 +1722,7 @@ export default class WorldScene extends Phaser.Scene {
   }
 
   /**
-   * Portal Phase A (PRD 10): camera punch-in + slow fade toward the table,
+   * Portal Phase A (PRD 10): camera punch-in toward the table,
    * then capture ONE frame at the portal peak for the meeting backdrop, emit
    * `portal-phase-a-done` for the React handoff (game/portalHandoff.ts), and
    * sleep the scene — the render loop stays off for the whole meeting, and
@@ -1606,10 +1738,10 @@ export default class WorldScene extends Phaser.Scene {
     // camera punch-in with an instant cut (state transition preserved).
     const reduced = isReducedMotion();
     cam.stopFollow();
-    if (!reduced) {
-      cam.pan(this.player.x, this.player.y, PORTAL_MS, "Sine.easeInOut");
-      cam.fadeOut(PORTAL_FADE_MS, 0, 0, 0);
-    }
+    // No fade-to-black: the React portal ring charges over the zoom at the
+    // seat, and the captured frame stays bright enough to read as the room
+    // behind the meeting (the overlay derives its own blurred, dimmed copy).
+    if (!reduced) cam.pan(this.player.x, this.player.y, PORTAL_MS, "Sine.easeInOut");
     // All Phase A wiring (which gate guards which effect, and in what order)
     // lives in runPortalCinematic; the scene only supplies real Phaser effects.
     runPortalCinematic(
@@ -1620,54 +1752,83 @@ export default class WorldScene extends Phaser.Scene {
         },
       },
       {
-        startZoom: (onZoomComplete) => {
-          if (reduced) {
-            // Instant cut to the peak zoom, then advance synchronously — the
-            // snapshot/emit/sleep sequence runs exactly as in the animated path.
-            cam.setZoom(ZOOM * PORTAL_ZOOM_FACTOR);
-            onZoomComplete();
-            return;
-          }
-          cam.zoomTo(
-            ZOOM * PORTAL_ZOOM_FACTOR,
-            PORTAL_MS,
-            "Sine.easeIn",
-            false,
-            (_camera: Phaser.Cameras.Scene2D.Camera, progress: number) => {
-              if (progress === 1) onZoomComplete();
-            },
-          );
-        },
+        // Forced, so it interrupts a still-running portal-out pull-back
+        // (reduced motion: instant cut, then the same snapshot/emit/sleep).
+        startZoom: (onZoomComplete) =>
+          startPortalZoom(cam, ZOOM * PORTAL_ZOOM_FACTOR, PORTAL_MS, reduced, onZoomComplete),
+        // Copy the peak frame canvas→canvas right after the next render, while
+        // the WebGL drawing buffer is still valid. This replaces
+        // renderer.snapshot (readPixels + PNG encode + image decode: a ~35ms
+        // main-thread stall mid-cinematic) with a GPU-side blit.
         captureSnapshot: (onResult) => {
-          try {
-            this.game.renderer.snapshot((snap) => {
-              onResult(snap instanceof HTMLImageElement ? snap.src : null);
-            });
-          } catch {
-            onResult(null);
-          }
+          this.game.events.once(Phaser.Core.Events.POST_RENDER, () => onResult(this.copyFrame()));
         },
         scheduleTimeout: (onTimeout) => {
           this.time.delayedCall(SNAPSHOT_TIMEOUT_MS, onTimeout);
         },
-        emitDone: (image) => bus.emit("portal-phase-a-done", { image }),
+        emitDone: (image: HTMLCanvasElement | null) => bus.emit("portal-phase-a-done", { image }),
         sleep: () => this.scene.sleep(),
       },
     );
   }
 
-  /** Portal-out: invalidate any in-flight Phase A, wake the render loop, and
-   *  restore the camera to world state. */
+  /** A copy of the game canvas as last rendered, or null if it can't be read. */
+  private copyFrame(): HTMLCanvasElement | null {
+    const src = this.game.canvas;
+    try {
+      const copy = document.createElement("canvas");
+      copy.width = src.width;
+      copy.height = src.height;
+      const ctx = copy.getContext("2d", { alpha: false });
+      if (!ctx) return null;
+      ctx.drawImage(src, 0, 0);
+      return copy;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Portal-out: invalidate any in-flight Phase A and wake the render loop NOW —
+   * the overlay is already gone (App unmounts it on the Leave frame), so the
+   * world must be live and controllable on the very next frame. The flourish
+   * (a short camera settle + one expanding ring at the player, ≤180ms) never
+   * gates input, media or the server stand; reduced motion is a hard cut.
+   */
   private portalOut() {
     this.cinematic = cancelPortal(this.cinematic);
-    if (this.scene.isSleeping()) this.scene.wake();
+    // ALWAYS queue the wake, never gate it on isSleeping(). Phaser applies
+    // scene.sleep()/wake() on its next update, in FIFO order: when Phase A has
+    // just queued its sleep, the scene still reads as awake here. A skipped
+    // wake would let that sleep land after the overlay is gone, freezing the
+    // world. Waking an awake scene is a no-op (nothing listens for WAKE).
+    this.scene.wake();
     const cam = this.cameras.main;
     cam.resetFX();
-    cam.setZoom(ZOOM);
+    cam.zoomEffect.reset();
+    cam.centerOn(this.player.x, this.player.y);
     cam.startFollow(this.player, true, 0.12, 0.12);
-    // Reduced motion (PRD 25.19): resetFX already cleared any fade, so the world
-    // is visible instantly — skip the fade-in reveal.
-    if (!isReducedMotion()) cam.fadeIn(250, 0, 0, 0);
+    const flourish = portalExitFlourish(ZOOM, isReducedMotion());
+    if (!flourish) {
+      cam.setZoom(ZOOM);
+      return;
+    }
+    cam.setZoom(flourish.fromZoom);
+    cam.zoomTo(flourish.toZoom, flourish.durationMs, "Cubic.easeOut", true);
+    // One ring drawn once, then only its transform/alpha tween — no per-frame
+    // redraw. Destroyed when the tween ends.
+    const ring = this.add.graphics({ x: this.player.x, y: this.player.y });
+    ring.lineStyle(2, 0x7c5cff, 0.9).strokeCircle(0, 0, 14);
+    ring.lineStyle(1, 0x38d0ff, 0.8).strokeCircle(0, 0, 11);
+    ring.setDepth(this.player.depth + 1);
+    this.tweens.add({
+      targets: ring,
+      scale: { from: 0.6, to: 2.2 },
+      alpha: { from: 1, to: 0 },
+      duration: flourish.durationMs,
+      ease: "Cubic.easeOut",
+      onComplete: () => ring.destroy(),
+    });
   }
 
   private emitPositions(time: number) {

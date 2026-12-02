@@ -62,7 +62,7 @@ const TRACKED_EVENTS = [
 ] as const;
 
 /** High-frequency events kept out of the bounded event log (state-only).
- *  portal-phase-a-done is excluded for size: its payload is a canvas dataURL. */
+ *  portal-phase-a-done is excluded for size: its payload is a full-frame canvas. */
 const LOG_EXCLUDED = new Set<string>(["positions", "audio-volumes", "portal-phase-a-done"]);
 const EVENT_LOG_CAP = 1000;
 

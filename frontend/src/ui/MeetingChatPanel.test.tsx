@@ -9,11 +9,8 @@ function line(over: Partial<MeetingChatLine>): MeetingChatLine {
   return { key: 0, senderId: "p2", name: "Bob", text: "hi", self: false, ...over };
 }
 
-/** Render the panel open by default (PRD 23 open/unread props). */
-function renderPanel(
-  over: Partial<React.ComponentProps<typeof MeetingChatPanel>> = {},
-) {
-  const props = { lines: [], onSend: () => {}, open: true, unread: 0, onToggle: () => {}, ...over };
+function renderPanel(over: Partial<React.ComponentProps<typeof MeetingChatPanel>> = {}) {
+  const props = { lines: [], onSend: () => {}, ...over };
   return render(<MeetingChatPanel {...props} />);
 }
 
@@ -36,6 +33,24 @@ describe("MeetingChatPanel", () => {
     expect(screen.getByText("hey back")).toBeTruthy();
   });
 
+  it("groups consecutive lines from one sender under a single name", () => {
+    renderPanel({
+      lines: [
+        line({ key: 0, text: "one" }),
+        line({ key: 1, text: "two" }),
+        line({ key: 2, senderId: "p3", name: "Cy", text: "three" }),
+      ],
+    });
+    expect(screen.getAllByText("Bob")).toHaveLength(1);
+    expect(screen.getByText("Cy")).toBeTruthy();
+  });
+
+  it("renders system notices as centred lines without a sender", () => {
+    renderPanel({ lines: [line({ key: 0, senderId: "", name: "", text: "Mei joined", system: true })] });
+    const notice = screen.getByText("Mei joined");
+    expect(notice.className).toBe("meeting-chat-system");
+  });
+
   it("sends trimmed text and clears the input on submit", () => {
     const onSend = vi.fn();
     renderPanel({ onSend });
@@ -53,23 +68,14 @@ describe("MeetingChatPanel", () => {
     fireEvent.change(input, { target: { value: "   " } });
     fireEvent.submit(input.closest("form") as HTMLFormElement);
     expect(onSend).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("collapses to a launcher with an unread badge when closed (PRD 23)", () => {
-    const onToggle = vi.fn();
-    renderPanel({ open: false, unread: 3, onToggle });
-    // The transcript is hidden; the launcher shows the unread count.
-    expect(screen.queryByTestId("meeting-chat-list")).toBeNull();
-    const launcher = screen.getByTestId("meeting-chat-open");
-    expect(launcher.textContent).toContain("3");
-    fireEvent.click(launcher);
-    expect(onToggle).toHaveBeenCalled();
-  });
-
-  it("closes via the header control (PRD 23)", () => {
-    const onToggle = vi.fn();
-    renderPanel({ open: true, onToggle });
-    fireEvent.click(screen.getByTestId("meeting-chat-close"));
-    expect(onToggle).toHaveBeenCalled();
+  it("focuses the composer only when asked", () => {
+    renderPanel({ autoFocus: true });
+    expect(document.activeElement).toBe(screen.getByTestId("meeting-chat-input"));
+    cleanup();
+    renderPanel();
+    expect(document.activeElement).not.toBe(screen.getByTestId("meeting-chat-input"));
   });
 });

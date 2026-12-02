@@ -10,6 +10,11 @@ describe("parseAuthFailureResponse", () => {
     expect(parseAuthFailureResponse({ error: "validation", details: "secret" })).toBeNull();
     expect(parseAuthFailureResponse({ error: "database exploded" })).toBeNull();
   });
+  it("distinguishes an unknown account from a wrong password", () => {
+    expect(parseAuthFailureResponse({ error: "account-not-found" })).toEqual({ error: "account-not-found" });
+    expect(parseAuthFailureResponse({ error: "invalid-credentials" })).toEqual({ error: "invalid-credentials" });
+    expect(parseAuthFailureResponse({ error: "account-not-found", username: "ada" })).toBeNull();
+  });
   it("parses field validation and suspension without accepting extra data", () => {
     expect(parseAuthFailureResponse({ error: "validation", field: "username", reason: "invalid-characters" }))
       .toEqual({ error: "validation", field: "username", reason: "invalid-characters" });

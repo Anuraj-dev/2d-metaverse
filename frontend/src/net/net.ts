@@ -20,6 +20,7 @@ import {
   type ClientToServerEvents,
   type Dir,
   type InitPayload,
+  type MeetingSignalPayload,
   type PlayerState,
   type ServerToClientEvents,
 } from "@metaverse/shared";
@@ -42,6 +43,8 @@ export interface Net {
   sit(roomId: string, seatId: number): void;
   stand(): void;
   meetingChat(text: string): void;
+  /** A reaction or hand raise/lower, relayed to the meeting's participants. */
+  meetingSignal(signal: MeetingSignalPayload): void;
   boardSit(tableId: string, seat: number): void;
   boardStand(): void;
   boardAccept(tableId: string): void;
@@ -152,6 +155,9 @@ export class RealNet implements Net {
   meetingChat(text: string) {
     this.socket.emit(CLIENT_EVENTS.meetingChat, { text });
   }
+  meetingSignal(signal: MeetingSignalPayload) {
+    this.socket.emit(CLIENT_EVENTS.meetingSignal, signal);
+  }
   boardSit(tableId: string, seat: number) {
     this.socket.emit(CLIENT_EVENTS.boardSit, { tableId: tableId as BoardTableId, seat });
   }
@@ -182,12 +188,19 @@ export class MockNet implements Net {
   private knockDemoTimer?: number;
 
   connect() {
+    // Use the name typed on the dev Landing so meeting/chat surfaces read true.
+    try {
+      this.name = localStorage.getItem("displayName") || this.name;
+    } catch {
+      /* storage unavailable: keep the default */
+    }
     // a few wandering NPCs around the plaza
     this.npcs = [
       { id: "npc1", name: NAMES[0], x: 360, y: 460, dir: "down" },
       { id: "npc2", name: NAMES[1], x: 440, y: 500, dir: "down" },
       { id: "npc3", name: NAMES[2], x: 300, y: 540, dir: "down" },
     ];
+    setTimeout(() => this.emitPresence(null), 300);
     setTimeout(() => {
       this.bus.emit(SERVER_EVENTS.init, {
         selfId: this.selfId,
@@ -264,18 +277,22 @@ export class MockNet implements Net {
       );
   }
   knock(roomId: string) {
-    // Dev sandbox: you are always the first in, so you walk in as admin.
-    this.bus.emit(SERVER_EVENTS.adminChanged, {
-      roomId,
-      admin: { id: this.selfId, name: this.name },
-      reason: "initial",
-    });
-    this.bus.emit(SERVER_EVENTS.roomOpenState, { roomId, allowAll: false, atCapacity: false });
+    // Dev sandbox: you are always the first in, so you walk in as admin. Same
+    // order as the server: admitted first, then the room-scoped admin seed.
     this.bus.emit(SERVER_EVENTS.knockResult, { roomId, result: "approved" });
+    this.emitPresence({ id: roomId, count: 1, meeting: false });
+    window.setTimeout(() => {
+      this.bus.emit(SERVER_EVENTS.adminChanged, {
+        roomId,
+        admin: { id: this.selfId, name: this.name },
+        reason: "initial",
+      });
+      this.bus.emit(SERVER_EVENTS.roomOpenState, { roomId, allowAll: false, atCapacity: false });
+    }, 50);
     // Fake a visitor knocking shortly after, so the approve/deny toast is testable.
     if (this.knockDemoTimer) clearTimeout(this.knockDemoTimer);
     this.knockDemoTimer = window.setTimeout(() => {
-      this.bus.emit(SERVER_EVENTS.knockPending, { roomId, knocks: [{ id: "npc1", name: NAMES[0] }] });
+      this.bus.emit(SERVER_EVENTS.knockPending, { roomId, knocks: [{ id: "npc4", name: NAMES[3] }] });
     }, 2500);
   }
   cancelKnock() {
@@ -293,17 +310,84 @@ export class MockNet implements Net {
   leaveRoom() {
     // no server in mock; the scene owns local room state
     if (this.knockDemoTimer) clearTimeout(this.knockDemoTimer);
+    this.endDemoMeeting();
   }
   sit(roomId: string, seatId: number) {
     this.bus.emit(SERVER_EVENTS.seatUpdate, { roomId, seatId, playerId: this.selfId });
+    this.startDemoMeeting(roomId);
   }
   stand() {
     /* seat freed handled by scene */
+    this.endDemoMeeting();
   }
   meetingChat(text: string) {
-    // No real meetings in mock mode; echo the line back so the panel still
-    // reflects your own message if it is ever mounted in a dev sandbox.
-    this.bus.emit(SERVER_EVENTS.meetingChat, { roomId: "1", id: this.selfId, name: this.name, text });
+    // Echo the line back (the server echoes to the sender too), plus a reply
+    // from a demo participant while the sandbox meeting is running.
+    const roomId = this.meetingRoomId ?? "1";
+    this.bus.emit(SERVER_EVENTS.meetingChat, { roomId, id: this.selfId, name: this.name, text });
+    if (this.meetingRoomId)
+      this.meetingTimers.push(
+        window.setTimeout(
+          () => this.bus.emit(SERVER_EVENTS.meetingChat, { roomId, id: "npc2", name: NAMES[1], text: "sounds good" }),
+          900,
+        ),
+      );
+  }
+
+  meetingSignal(signal: MeetingSignalPayload) {
+    // Echo like the server (sender included in the fan-out).
+    const roomId = this.meetingRoomId ?? "1";
+    this.bus.emit(SERVER_EVENTS.meetingSignal, { roomId, id: this.selfId, name: this.name, signal });
+  }
+
+  /** Mock presence read model: a busy room 2 and whatever you're in. */
+  private emitPresence(room: { id: string; count: number; meeting: boolean } | null) {
+    const spaces = [{ kind: "room" as const, id: "2", label: "Mandakini Hostel · Room 2", count: 3 }];
+    if (room) spaces.push({ kind: (room.meeting ? "meeting" : "room") as "room", id: room.id, label: room.id, count: room.count });
+    this.bus.emit(SERVER_EVENTS.presenceSnapshot, { spaceId: "1", people: [], activeSpaces: spaces, nextScheduled: null });
+  }
+
+  /* --- Meetings: a local sandbox so the meeting surface is reachable in dev.
+   * Sitting in a room seat plays the server's sequence with two demo
+   * participants: countdown → started → a latecomer joins → chat line. */
+  private meetingRoomId: string | null = null;
+  private meetingTimers: number[] = [];
+  private startDemoMeeting(roomId: string) {
+    this.endDemoMeeting();
+    this.meetingRoomId = roomId;
+    const me = { id: this.selfId, name: this.name };
+    const a = { id: "npc1", name: NAMES[0] };
+    const b = { id: "npc2", name: NAMES[1] };
+    const c = { id: "npc3", name: NAMES[2] };
+    const durationMs = 2000;
+    this.bus.emit(SERVER_EVENTS.meetingCountdown, { roomId, durationMs, participants: [me, a, b] });
+    const at = (ms: number, fn: () => void) => this.meetingTimers.push(window.setTimeout(fn, ms));
+    at(durationMs, () => {
+      this.bus.emit(SERVER_EVENTS.meetingStarted, { roomId, participants: [me, a, b] });
+      this.emitPresence({ id: roomId, count: 3, meeting: true });
+    });
+    at(durationMs + 3500, () =>
+      this.bus.emit(SERVER_EVENTS.meetingChat, { roomId, id: a.id, name: a.name, text: "hey all, can everyone hear me?" }),
+    );
+    at(durationMs + 4500, () =>
+      this.bus.emit(SERVER_EVENTS.meetingSignal, { roomId, id: a.id, name: a.name, signal: { kind: "reaction", reaction: "heart" } }),
+    );
+    at(durationMs + 6000, () =>
+      this.bus.emit(SERVER_EVENTS.meetingParticipantJoined, { roomId, participant: c, participants: [me, a, b, c] }),
+    );
+    at(durationMs + 7500, () =>
+      this.bus.emit(SERVER_EVENTS.meetingSignal, { roomId, id: b.id, name: b.name, signal: { kind: "hand", raised: true } }),
+    );
+  }
+  private endDemoMeeting() {
+    for (const id of this.meetingTimers) clearTimeout(id);
+    this.meetingTimers = [];
+    const roomId = this.meetingRoomId;
+    if (!roomId) return;
+    this.meetingRoomId = null;
+    this.bus.emit(SERVER_EVENTS.meetingCountdownCanceled, { roomId, reason: "stand" });
+    this.bus.emit(SERVER_EVENTS.meetingParticipantLeft, { roomId, playerId: this.selfId });
+    this.emitPresence({ id: roomId, count: 1, meeting: false });
   }
 
   /* --- Board tables: a local practice sandbox (you vs a random bot). --- */
@@ -376,6 +460,7 @@ export class MockNet implements Net {
 
   disconnect() {
     if (this.timer) clearInterval(this.timer);
+    this.endDemoMeeting();
   }
 }
 

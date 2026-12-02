@@ -70,6 +70,7 @@ jobs:
         env:
           GIT_SHA: ${{ github.sha }}
           CORS_ORIGINS: http://localhost:4173
+          AUTH_RATE_LIMIT: 200
       - name: Wait for backend readiness
         run: |
           for attempt in $(seq 1 60); do

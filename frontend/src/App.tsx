@@ -14,6 +14,9 @@ import ChatToast from "./ui/ChatToast";
 import RoomToast from "./ui/RoomToast";
 import Landing from "./ui/Landing";
 import MeetingCountdown from "./ui/MeetingCountdown";
+import MeetingReadiness from "./ui/MeetingReadiness";
+import DeviceCheckHost from "./ui/DeviceCheckHost";
+import AttentionBridge from "./ui/AttentionBridge";
 import { ARCADE_GAMES, SERVER_EVENTS, type ArcadeGame, type BoardUpdatePayload } from "@metaverse/shared";
 import { USE_MOCK } from "./net/auth";
 import { MISCONFIGURED } from "./net/config";
@@ -27,11 +30,13 @@ import { outcomeNeedsAttention } from "./media/publicationState";
 import {
   MEETING_NONE,
   meetingUiReduce,
+  meetingUiRoomExit,
   type MeetingUiEvent,
   type MeetingUiState,
 } from "./game/meetingUi";
 import { HANDOFF_IDLE, handoffReduce, type HandoffState } from "./game/portalHandoff";
 import { useReducedMotionConfig } from "./ui/reducedMotionBridge";
+import { warmLazy } from "./ui/warmLazy";
 import {
   CONNECTION_INITIAL,
   RECOVERED_NOTICE_MS,
@@ -42,6 +47,7 @@ import {
 } from "./game/connectionState";
 import { getOperationalReporter } from "./operationalReport";
 import { getAnalyticsEmitter } from "./analytics";
+import { speakingState } from "./media/speakingState";
 import { reconnectOutcome, reconnectEvent, worldLoadEvent, sessionStartEvent } from "./game/reliability";
 import "./App.css";
 
@@ -49,7 +55,31 @@ import "./App.css";
 const GameCanvas = lazy(() => import("./game/GameCanvas"));
 // The meeting surface (motion + LiveKit React components) loads only when a
 // portal actually fires, keeping the entry chunk inside the bundle budget.
-const MeetingOverlay = lazy(() => import("./ui/MeetingOverlay"));
+// Warmed on sit / countdown, it then mounts in the SAME commit as portal-in:
+// a plain lazy() would suspend once and React 19 throttles that reveal by
+// ~300 ms, so the ring would only start charging after the camera punch-in.
+const { load: loadMeetingOverlay, Component: MeetingOverlay } = warmLazy(() => import("./ui/MeetingOverlay"));
+
+/** LiveKit transports used by the media sequencer (only the methods App calls). */
+interface MediaTransports {
+  worldAudio: Pick<typeof worldAudio, "start" | "stop">;
+  roomVideo: Pick<typeof roomVideo, "join" | "leave" | "retry" | "abandon">;
+  stageVideo: Pick<typeof stageVideo, "joinAsAudience" | "leave" | "goLive" | "goOffAir">;
+}
+const LIVE_MEDIA: MediaTransports = { worldAudio, roomVideo, stageVideo };
+/** Dev mock sandbox: same surface, no transport (there is no LiveKit server).
+ *  Stage on/off-air handlers return early in mock, so goLive never runs. */
+const noop = async (): Promise<void> => {};
+const MOCK_MEDIA: MediaTransports = {
+  worldAudio: { start: noop, stop: noop },
+  roomVideo: { join: noop, leave: noop, retry: noop, abandon: () => {} },
+  stageVideo: {
+    joinAsAudience: noop,
+    leave: noop,
+    goLive: () => Promise.reject(new Error("stage is unavailable in the mock sandbox")),
+    goOffAir: () => Promise.reject(new Error("stage is unavailable in the mock sandbox")),
+  },
+};
 // The arcade overlay + its game modules load only when a cabinet is opened,
 // keeping snake/flappy out of the entry chunk (bundle budget).
 const ArcadeOverlay = lazy(() => import("./ui/arcade/ArcadeOverlay"));
@@ -58,6 +88,9 @@ const ArcadeOverlay = lazy(() => import("./ui/arcade/ArcadeOverlay"));
 const BoardTablePanel = lazy(() => import("./ui/BoardTablePanel"));
 // Room knock/admin HUD (PRD 14): lazy so its code stays out of the entry bundle.
 const RoomAccessLayer = lazy(() => import("./ui/RoomAccessLayer"));
+// Room name/admin card + approve/deny (PRD 14): its own chunk, shared with the
+// meeting overlay's docked admin controls through ui/roomAdminStore.
+const RoomAdminPanel = lazy(() => import("./ui/RoomAdminPanel"));
 // The stage broadcast HUD (on-air prompt/indicator + video grid, PRD 17) is not
 // first-paint critical — lazy-load it so it stays out of the entry chunk.
 const StageScreen = lazy(() => import("./ui/StageScreen"));
@@ -85,9 +118,16 @@ const MEETING_EVENTS = [
 ] as const;
 
 interface PortalState {
-  backdrop: string | null;
+  /** Phase A's peak frame (a canvas copy, never re-encoded), once it landed. */
+  backdrop: HTMLCanvasElement | null;
   revealed: boolean;
   seat: { sx: number; sy: number } | null;
+  /**
+   * Portal attempt id: fresh per portal-in. It keys the overlay so a re-entry
+   * always mounts a NEW overlay (its mount-only charge timer runs again) and
+   * binds its Phase B callback — never a stale one from the previous attempt.
+   */
+  attempt: number;
 }
 
 const SPACE_ID = "1";
@@ -131,8 +171,9 @@ export default function App() {
   const [boardSeatedTable, setBoardSeatedTable] = useState<string | null>(null);
   const [boardNearTable, setBoardNearTable] = useState<string | null>(null);
   const [boardError, setBoardError] = useState<string | null>(null);
-  // The media effect below rebinds this to feed "b-ready" into the handoff.
-  const burstCovered = useRef<() => void>(() => {});
+  // The media effect below rebinds this to feed "b-ready" into the handoff,
+  // for the portal attempt that is still current only.
+  const burstCovered = useRef<(attempt: number) => void>(() => {});
 
   // Connection lifecycle (PRD 25.5): drive a truthful status surface from the raw
   // socket.io events through the pure connectionReduce machine — connected /
@@ -282,10 +323,13 @@ export default function App() {
     };
   }, [entered, selfId]);
 
-  // Real mode: world proximity audio + per-room video, driven by net + seat events.
+  // World proximity audio + per-room video, driven by net + seat events, plus the
+  // meeting lifecycle. The dev mock sandbox has no LiveKit, so media calls become
+  // no-ops there while the meeting/portal choreography still runs end-to-end.
   useEffect(() => {
-    if (!entered || USE_MOCK) return;
+    if (!entered) return;
     const net = sharedNet();
+    const { worldAudio, roomVideo, stageVideo } = USE_MOCK ? MOCK_MEDIA : LIVE_MEDIA;
     let selfId = net.selfId;
     let inPrivateRoom = false;
     let disposed = false;
@@ -325,20 +369,48 @@ export default function App() {
       });
       bus.emit("stage-audience", { active: false });
     });
+    // Seat intent: bumped by every sit and every local stand. A seat job that
+    // was still waiting (queued, or on worldAudio.stop()) when the player stood
+    // finds its intent stale and never starts the room join.
+    let seatIntent = 0;
     const offSeat = net.on(
       "seat-update",
       (p: { roomId: string; playerId: string | null }) => {
         if (p.playerId && p.playerId === selfId) {
+          const intent = ++seatIntent;
           transition(async () => {
             await worldAudio.stop();
+            if (intent !== seatIntent) return;
             await roomVideo.join(p.roomId);
           });
         }
       }
     );
-    const offStood = bus.on("stood", () => transition(() => roomVideo.leave()));
+    // A local stand cuts room media NOW (abandon: no in-flight join, such as a
+    // pending Retry, may publish after Leave) and then leaves in order on the
+    // queue, so the disconnect still lands before any later join.
+    const offStood = bus.on("stood", () => {
+      seatIntent += 1;
+      roomVideo.abandon();
+      transition(() => roomVideo.leave());
+    });
+    // The meeting bar's Retry runs on the same queue as seat/stand/room
+    // transitions, so it can never race a leave: once the player stood up or
+    // left, the queued retry finds no wanted room and does nothing.
+    const offMediaRetry = bus.on("meeting-media-retry", (p?: { done?: () => void }) =>
+      transition(async () => {
+        try {
+          await roomVideo.retry();
+        } finally {
+          p?.done?.();
+        }
+      }),
+    );
     const offRoomLeft = bus.on("room-left", () => {
       inPrivateRoom = false;
+      // A countdown never outlives the room (its cancel/start no longer reach us).
+      meetingState = meetingUiRoomExit(meetingState);
+      setMeeting(meetingState);
       transition(async () => {
         await roomVideo.leave();
         if (selfId) await worldAudio.start(SPACE_ID, selfId);
@@ -357,7 +429,7 @@ export default function App() {
     // must re-mute too, or the world publisher stays hot with no further gesture.
     let stageMicWasOnBeforeLive = false;
     const offOnAir = bus.on("stage-on-air", () => {
-      if (!selfId) return;
+      if (!selfId || USE_MOCK) return;
       transition(async () => {
         const micWasOn = getMediaPrefs().micOn;
         stageMicWasOnBeforeLive = micWasOn;
@@ -375,7 +447,7 @@ export default function App() {
       });
     });
     const offOffAir = bus.on("stage-off-air", () => {
-      if (!selfId) return;
+      if (!selfId || USE_MOCK) return;
       transition(async () => {
         // Consent restore must not depend on transport teardown succeeding —
         // a rejecting disconnect would otherwise leave the world mic hot.
@@ -394,21 +466,26 @@ export default function App() {
     let meetingState: MeetingUiState = MEETING_NONE;
     let handoff: HandoffState = HANDOFF_IDLE;
     let lastSelfScreen: { sx: number; sy: number } | null = null;
-    // Settles the in-flight Phase A wait (see armPortalEnter below). Non-null
-    // exactly while Phaser's cinematic is pending its media-queue op; called on
-    // Phase A completion, on cancellation (portal-out) and on unmount, so the
-    // held queue op can never hang. `phaseACanceled` covers the race where a
-    // leave arrives BEFORE the queued enter op has even started: the op then
-    // resolves immediately and never emits portal-enter (no cinematic to a
-    // world we already left — the wedge this fix kills).
-    let settlePhaseA: (() => void) | null = null;
-    let phaseACanceled = false;
+    // Bumped on every portal-in (see PortalState.attempt). The queued enter
+    // op, its Phase A completion and its cancellation all carry this id.
+    let portalAttempt = 0;
+    // The in-flight Phase A: the attempt whose enter op emitted portal-enter
+    // and now holds the media queue, plus its release. Non-null exactly while
+    // that op is pending; released on Phase A completion, on cancellation
+    // (portal-out) and on unmount, so the held queue op can never hang.
+    let phaseA: { attempt: number; settle: () => void } | null = null;
+    // Every attempt up to this id has been settled (completed or canceled). An
+    // enter op that only starts after its attempt was settled, or after a newer
+    // attempt superseded it, resolves at once and never emits portal-enter: no
+    // cinematic into a world we already left, and no stale entry standing in
+    // for a re-sit's real one.
+    let settledThrough = 0;
     const offMeetingPositions = bus.on(
       "positions",
       (p: { players: { self: boolean; sx?: number; sy?: number }[] }) => {
-        const selfPlayer = p.players.find((player) => player.self);
-        if (selfPlayer && typeof selfPlayer.sx === "number" && typeof selfPlayer.sy === "number") {
-          lastSelfScreen = { sx: selfPlayer.sx, sy: selfPlayer.sy };
+        for (const player of p.players) {
+          if (typeof player.sx !== "number" || typeof player.sy !== "number") continue;
+          if (player.self) lastSelfScreen = { sx: player.sx, sy: player.sy };
         }
       },
     );
@@ -421,21 +498,30 @@ export default function App() {
     // and the op HOLDS the queue until Phase A COMPLETES (portal-phase-a-done)
     // or is CANCELED. Resolving early would let a queued portal-exit overtake
     // the still-running zoom, whose late snapshot/sleep would freeze the world.
-    // If a leave already fired before this op runs (phaseACanceled), it resolves
+    // If its attempt was settled or superseded before this op runs, it resolves
     // at once and never emits portal-enter — no cinematic into a world we left.
     const armPortalEnter = () => {
-      phaseACanceled = false;
-      setPortal({ backdrop: null, revealed: false, seat: lastSelfScreen });
+      portalAttempt += 1;
+      const attempt = portalAttempt;
+      setPortal({
+        backdrop: null,
+        revealed: false,
+        seat: lastSelfScreen,
+        attempt,
+      });
       transition(
         () =>
           new Promise<void>((resolve) => {
-            if (phaseACanceled) {
+            if (attempt !== portalAttempt || attempt <= settledThrough) {
               resolve();
               return;
             }
-            settlePhaseA = () => {
-              settlePhaseA = null;
-              resolve();
+            phaseA = {
+              attempt,
+              settle: () => {
+                phaseA = null;
+                resolve();
+              },
             };
             bus.emit("portal-enter");
           }),
@@ -448,25 +534,42 @@ export default function App() {
       handoff = d.state;
       if (d.enter) armPortalEnter();
       if (d.settle) {
-        phaseACanceled = true;
-        settlePhaseA?.();
+        settledThrough = portalAttempt;
+        phaseA?.settle();
       }
       if (d.reveal) reveal();
       if (d.exit) {
+        // Instant leave: the overlay unmounts in this same commit and the world
+        // wakes NOW. portal-exit is deliberately NOT queued on the media
+        // sequencer — it used to wait behind the server round trip and the
+        // LiveKit disconnect. Safe out of order: the scene's portal-generation
+        // guard makes an abandoned cinematic's late callbacks inert, and a
+        // not-yet-started enter op sees `settledThrough` (settled above).
         setPortal(null);
         bus.emit("meeting-grid-hidden");
-        // The scene's portal-generation guard makes any abandoned cinematic's
-        // callbacks inert; the exit op wakes the render loop.
-        transition(async () => {
-          bus.emit("portal-exit");
-        });
+        bus.emit("portal-exit");
       }
     };
-    burstCovered.current = () => applyHandoff("b-ready");
-    const offPhaseADone = bus.on("portal-phase-a-done", (p: { image: string | null }) => {
+    // A late burst from an overlay of an earlier attempt (still dissolving out)
+    // must not stand in for the current attempt's Phase B.
+    burstCovered.current = (attempt) => {
+      if (attempt === portalAttempt) applyHandoff("b-ready");
+    };
+    // Phase A completion belongs to the attempt whose op holds the queue (a
+    // new attempt arms only from idle, after the previous one was settled, so
+    // that is always the current one). With no op holding, there is no
+    // in-flight entry to complete: a late or stray completion never reveals
+    // an overlay whose own entry has not run yet.
+    const offPhaseADone = bus.on("portal-phase-a-done", (p: { image: HTMLCanvasElement | null }) => {
+      if (!phaseA) return;
       setPortal((prev) => (prev ? { ...prev, backdrop: p.image } : prev));
       applyHandoff("a-done");
     });
+    // Our own stand (the meeting's Leave, or the seat key) is a LOCAL
+    // portal-out: leave on this frame instead of waiting for the server's
+    // participant-left echo, which then lands on an idle handoff and is inert.
+    // A stand outside a meeting (countdown, plain seat) is inert on idle too.
+    const offLocalLeave = bus.on("stood", () => applyHandoff("portal-out"));
     const applyMeetingEvent = (event: MeetingUiEvent) => {
       // Mirror onto the bus first: HUD/e2e observability regardless of outcome.
       bus.emit(event.type, event.payload);
@@ -489,16 +592,18 @@ export default function App() {
       offRoomEntered();
       offSeat();
       offStood();
+      offMediaRetry();
       offRoomLeft();
       offOnAir();
       offOffAir();
       offMeetingPositions();
       offPhaseADone();
+      offLocalLeave();
       offMeetingEvents.forEach((off) => off());
       // Never let teardown wait on an abandoned cinematic (releases the held
       // Phase A op via the machine's `settle`).
       applyHandoff("teardown");
-      settlePhaseA?.();
+      phaseA?.settle();
       burstCovered.current = () => {};
       void mediaTransition.finally(async () => {
         await roomVideo.leave();
@@ -507,6 +612,34 @@ export default function App() {
       });
     };
   }, [entered]);
+
+  // Warm the meeting chunk while seated / counting down, so the portal's
+  // portal ring starts on the first frame instead of after a network fetch.
+  useEffect(() => {
+    if (meeting.status === "countdown") void loadMeetingOverlay();
+  }, [meeting.status]);
+  useEffect(() => bus.on("sat", () => void loadMeetingOverlay()), []);
+
+  // Dev mock sandbox only: there is no LiveKit, so fake a conversation in the
+  // meeting (a remote participant "talks" for a few seconds at a time) so the
+  // speaking indicators and speaker view are visible with `npm run dev`.
+  const mockMeetingIds = meeting.status === "in-meeting" ? meeting.participants.map((p) => p.id).join(",") : "";
+  useEffect(() => {
+    if (!USE_MOCK || !mockMeetingIds) return;
+    const others = mockMeetingIds.split(",").filter((id) => id !== selfId);
+    if (others.length === 0) return;
+    let turn = 0;
+    const id = window.setInterval(() => {
+      turn += 1;
+      const talker = others[turn % others.length];
+      // Every third beat is a pause, so silence is visible too.
+      speakingState.setSpeakers("room", turn % 3 === 0 || !talker ? [] : [talker]);
+    }, 2200);
+    return () => {
+      window.clearInterval(id);
+      speakingState.clear("room");
+    };
+  }, [mockMeetingIds, selfId]);
 
   // PRD 25.19: drives the Motion tree's reduced-motion mode. Read before any
   // early return so hook order stays stable across the Landing/error branches.
@@ -565,14 +698,26 @@ export default function App() {
         <Suspense fallback={null}>
           <RoomAccessLayer />
         </Suspense>
+        {/* Top-centre HUD stack: room/admin card, room-entry toast and meeting
+            countdown flow in one column so they can never overlap. */}
+        <div className={`hud-top-stack${portal ? " is-hidden" : ""}`}>
+          <Suspense fallback={null}>
+            <RoomAdminPanel />
+          </Suspense>
+          <RoomToast />
+          {meeting.status === "countdown" && (
+            <MeetingCountdown durationMs={meeting.durationMs} participants={meeting.participants} selfId={selfId} />
+          )}
+          <MeetingReadiness enabled={meeting.status === "none" && !portal} />
+        </div>
         <InteractableModal />
         <Suspense fallback={null}>
           <StageScreen />
         </Suspense>
         <ChatBox />
         <ChatToast />
-        <RoomToast />
-        {meeting.status === "countdown" && <MeetingCountdown durationMs={meeting.durationMs} />}
+        <DeviceCheckHost />
+        <AttentionBridge />
         {arcade && (
           <Suspense fallback={null}>
             <ArcadeOverlay
@@ -604,15 +749,18 @@ export default function App() {
             </Suspense>
           );
         })()}
+        {/* No exit animation: Leave unmounts the overlay on the same frame and
+            the world (already awake) takes over — the leave is instant. */}
         {portal && meeting.status === "in-meeting" && (
-          <Suspense fallback={null}>
+          <Suspense key={`meeting-${portal.attempt}`} fallback={null}>
             <MeetingOverlay
               backdrop={portal.backdrop}
               revealed={portal.revealed}
+              roomId={meeting.roomId}
               participants={meeting.participants}
               selfId={selfId}
               seat={portal.seat}
-              onBurstCovered={() => burstCovered.current()}
+              onBurstCovered={() => burstCovered.current(portal.attempt)}
             />
           </Suspense>
         )}

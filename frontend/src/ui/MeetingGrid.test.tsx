@@ -20,6 +20,8 @@ const media = vi.hoisted(() => ({
 vi.mock("../media/livekit", () => media);
 
 import MeetingGrid from "./MeetingGrid";
+import { act } from "@testing-library/react";
+import { speakingState } from "../media/speakingState";
 
 const roster = [
   { id: "me", name: "raja" },
@@ -138,5 +140,35 @@ describe("MeetingGrid (roster fallback — media unavailable)", () => {
       .find((tile) => tile.getAttribute("data-focused") === "true");
     expect(focused?.getAttribute("data-player")).toBe("p2");
     expect(screen.getByTestId("meeting-filmstrip")).toBeTruthy();
+  });
+});
+
+describe("MeetingGrid speaking, hands and speaker view", () => {
+  afterEach(() => speakingState.clear("room"));
+  const tile = (id: string) =>
+    screen.getAllByTestId("meet-tile").find((t) => t.getAttribute("data-player") === id);
+
+  it("frames the active speaker's tile and only theirs", () => {
+    render(<MeetingGrid participants={roster} selfId="me" />);
+    act(() => speakingState.setSpeakers("room", ["p2"]));
+    expect(tile("p2")?.getAttribute("data-speaking")).toBe("true");
+    expect(tile("p2")?.className).toContain("is-speaking");
+    expect(tile("p3")?.getAttribute("data-speaking")).toBe("false");
+    act(() => speakingState.setSpeakers("room", []));
+    expect(tile("p2")?.getAttribute("data-speaking")).toBe("false");
+  });
+
+  it("badges raised hands with their queue position", () => {
+    render(<MeetingGrid participants={roster} selfId="me" hands={new Map([["p3", 1], ["me", 2]])} />);
+    expect(tile("p3")?.querySelector(".meet-hand")?.textContent).toContain("1");
+    expect(tile("me")?.querySelector(".meet-hand")?.textContent).toContain("2");
+    expect(tile("p2")?.querySelector(".meet-hand")).toBeNull();
+  });
+
+  it("spotlights the speaker-view focus with everyone else in the filmstrip", () => {
+    render(<MeetingGrid participants={roster} selfId="me" speakerFocusId="p3" />);
+    expect(screen.getByTestId("meeting-stage").getAttribute("data-mode")).toBe("focus");
+    expect(tile("p3")?.getAttribute("data-focused")).toBe("true");
+    expect(screen.getByTestId("meeting-filmstrip").querySelectorAll("[data-testid=meet-tile]")).toHaveLength(2);
   });
 });

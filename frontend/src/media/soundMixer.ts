@@ -273,6 +273,9 @@ export const EVENT_SOUNDS: Readonly<Record<string, SoundCue>> = {
   "knock-approved": { clip: "meeting_join", channel: "sfx" },
   "knock-denied": { clip: "leave", channel: "sfx" },
   "admin-promoted": { clip: "portal_in", channel: "sfx" },
+  // In-meeting raised hand (someone else's): a notify-class nudge, reusing the
+  // message blip. Reactions stay silent — they are visual flourishes.
+  "meeting-hand-raised": { clip: "message", channel: "sfx", notify: true },
   // Stage broadcast (PRD 17): going on / off air. Reuse the meeting join/leave
   // chimes — "you're now broadcasting to the room" reads the same. Audio-agnostic:
   // WorldScene emits the domain events; the mixer picks the clip.

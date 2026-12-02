@@ -39,12 +39,14 @@ export function parseAuthFailureResponse(value: unknown): AuthFailureResponse | 
     (error === "validation" ||
       error === "username-taken" ||
       error === "invalid-credentials" ||
+      error === "account-not-found" ||
       error === "server-error") &&
     keys.length === 1
   ) {
     if (error === "validation") return { error: "validation" };
     if (error === "username-taken") return { error: "username-taken" };
     if (error === "invalid-credentials") return { error: "invalid-credentials" };
+    if (error === "account-not-found") return { error: "account-not-found" };
     return { error: "server-error" };
   }
   if (

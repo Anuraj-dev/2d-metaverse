@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   IDLE_MEETING,
   allSeated,
+  meetingRelayRecipients,
   meetingTransition,
   type MeetingEvent,
   type MeetingState,
@@ -278,5 +279,58 @@ describe("full scenarios", () => {
       "participant-left",
       "meeting-ended",
     ]);
+  });
+});
+
+describe("zone-change (a room member crossed the interior boundary)", () => {
+  const zone = (playerId: string): MeetingEvent => ({ type: "zone-change", playerId });
+
+  it("idle: an unseated member stepping back out to the door completes the all-seated picture", () => {
+    // Large-room regression: an approved knocker lingering at the door used to
+    // count as standing in the room forever. Once they are outside the
+    // interior they drop out of `occupants` and the seated group can start.
+    const result = meetingTransition(IDLE_MEETING, zone("d"), snap(["a", "b", "c"], ["a", "b", "c"]));
+    expect(result.state).toEqual(countdown);
+    expect(result.effects).toEqual([{ type: "countdown-started" }]);
+  });
+  it("idle: walking in unseated does not arm anything", () => {
+    const result = meetingTransition(IDLE_MEETING, zone("d"), snap(["a", "b", "d"], ["a", "b"]));
+    expect(result).toEqual({ state: IDLE_MEETING, effects: [] });
+  });
+  it("countdown: an unseated member walking inside cancels like an unseated entry", () => {
+    const result = meetingTransition(countdown, zone("d"), snap(["a", "b", "d"], ["a", "b"]));
+    expect(result.state).toEqual(IDLE_MEETING);
+    expect(result.effects).toEqual([{ type: "countdown-canceled", reason: "unseated-entry" }]);
+  });
+  it("countdown: a member walking back out keeps counting", () => {
+    const result = meetingTransition(countdown, zone("d"), snap(["a", "b"], ["a", "b"]));
+    expect(result).toEqual({ state: countdown, effects: [] });
+  });
+  it("active: never changes a running meeting", () => {
+    const state = active("a", "b");
+    expect(meetingTransition(state, zone("d"), snap(["a", "b", "d"], ["a", "b"]))).toEqual({ state, effects: [] });
+    expect(meetingTransition(state, zone("a"), snap(["b"], ["a", "b"]))).toEqual({ state, effects: [] });
+  });
+});
+
+describe("meetingRelayRecipients — who a meeting chat line / signal reaches", () => {
+  const everyone = (): boolean => true;
+  const inRoomOnly = (...ids: string[]) => (playerId: string): boolean => ids.includes(playerId);
+  it.each([
+    { name: "live meeting, all present: every participant incl. sender", state: active("a", "b", "c"), sender: "a", current: true, inRoom: everyone, out: ["a", "b", "c"] },
+    { name: "no live meeting", state: IDLE_MEETING, sender: "a", current: true, inRoom: everyone, out: [] },
+    { name: "countdown is not a meeting", state: countdown, sender: "a", current: true, inRoom: everyone, out: [] },
+    { name: "sender is not a participant", state: active("a", "b"), sender: "z", current: true, inRoom: everyone, out: [] },
+    { name: "sender's originating session was replaced", state: active("a", "b"), sender: "a", current: false, inRoom: everyone, out: [] },
+    { name: "sender's current session left the room", state: active("a", "b"), sender: "a", current: true, inRoom: inRoomOnly("b"), out: [] },
+    // A fresh login replaced b's seated session and respawned it in the world:
+    // the id is still on the roster until reconciled, but must not receive.
+    { name: "recipient's current session is outside the room", state: active("a", "b", "c"), sender: "a", current: true, inRoom: inRoomOnly("a", "c"), out: ["a", "c"] },
+  ])("$name", ({ state, sender, current, inRoom, out }) => {
+    expect(meetingRelayRecipients(state, sender, current, inRoom, () => true)).toEqual(out);
+  });
+  it("withholds a blocked pair but still echoes to the sender", () => {
+    const canDeliver = (from: string, to: string): boolean => !(from === "a" && to === "b");
+    expect(meetingRelayRecipients(active("a", "b", "c"), "a", true, () => true, canDeliver)).toEqual(["a", "c"]);
   });
 });

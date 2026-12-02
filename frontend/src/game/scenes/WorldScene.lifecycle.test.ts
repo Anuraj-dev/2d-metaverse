@@ -67,6 +67,7 @@ class FakeNet implements Net {
   sit(): void {}
   stand(): void {}
   meetingChat(): void {}
+  meetingSignal(): void {}
   boardSit(): void {}
   boardStand(): void {}
   boardAccept(): void {}
@@ -113,6 +114,7 @@ vi.mock("phaser", () => {
     clear(): this { return this; }
     fillStyle(): this { return this; }
     lineStyle(): this { return this; }
+    strokeCircle(): this { return this; }
     fillRect(): this { return this; }
     fillRoundedRect(): this { return this; }
     strokeRoundedRect(): this { return this; }
@@ -172,6 +174,15 @@ vi.mock("phaser", () => {
       main: Object.assign(new Chain(), {
         roundPixels: false,
         startFollow: () => undefined,
+        stopFollow: () => undefined,
+        pan: () => undefined,
+        centerOn: () => undefined,
+        resetFX: () => undefined,
+        zoomEffect: { reset: () => undefined },
+        // The punch-in peaks at once, so Phase A queues its capture immediately.
+        zoomTo: (_z: number, _d: number, _e: string, _f: boolean, cb?: (cam: unknown, p: number) => void) => {
+          cb?.(null, 1);
+        },
       }),
     };
     readonly add = {
@@ -195,6 +206,7 @@ vi.mock("phaser", () => {
     default: {
       Scene,
       Scenes: { Events: { SHUTDOWN: "shutdown", DESTROY: "destroy" } },
+      Core: { Events: { POST_RENDER: "postrender" } },
       Math: { Vector2, Distance: { Between: () => 0 } },
       BlendModes: { MULTIPLY: 1, ADD: 2 },
       Input: { Keyboard: { JustDown: () => false } },
@@ -213,6 +225,25 @@ interface SceneProbe {
   touchAxis: { x: number; y: number };
   listeners: { own(unsubscribe: () => void): void };
   create(): void;
+}
+
+/**
+ * Phaser's ScenePlugin sleep()/wake() only QUEUE an op; the SceneManager
+ * applies the queue in FIFO order on its next update. isSleeping() reflects
+ * only ops already applied.
+ */
+function queuedSceneOps() {
+  let sleeping = false;
+  let queue: ("sleep" | "wake")[] = [];
+  return {
+    isSleeping: () => sleeping,
+    sleep: () => void queue.push("sleep"),
+    wake: () => void queue.push("wake"),
+    step: () => {
+      for (const op of queue) sleeping = op === "sleep";
+      queue = [];
+    },
+  };
 }
 
 describe("WorldScene lifecycle boundary", () => {
@@ -245,6 +276,32 @@ describe("WorldScene lifecycle boundary", () => {
     scene.events.emit("destroy");
     expect(net.listenerCount("player-left")).toBe(0);
     expect(scene.scale.listenerCount("resize")).toBe(0);
+  });
+
+  it("a portal-exit right after Phase A queued its sleep still leaves the world awake", () => {
+    const scene = new WorldScene() as unknown as SceneProbe & { scene: unknown; game: unknown };
+    const ops = queuedSceneOps();
+    const game = { events: new FakeEmitter(), canvas: document.createElement("canvas") };
+    scene.scene = ops;
+    scene.game = game;
+    scene.registry.set("net", new FakeNet());
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    scene.create();
+    const done = vi.fn();
+    const offDone = bus.on("portal-phase-a-done", done);
+
+    bus.emit("portal-enter");
+    game.events.emit("postrender"); // frame captured → a-done + sleep QUEUED
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(ops.isSleeping()).toBe(false); // not applied until Phaser's next update
+
+    bus.emit("portal-exit"); // server leave lands before that update
+    ops.step();
+    expect(ops.isSleeping()).toBe(false);
+
+    offDone();
+    scene.events.emit("shutdown");
+    vi.restoreAllMocks();
   });
 
   it("clears the development hook even when an owned cleanup fails", () => {

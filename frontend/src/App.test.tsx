@@ -19,6 +19,8 @@ const media = vi.hoisted(() => {
     roomVideo: {
       join: ok(),
       leave: ok(),
+      retry: ok(),
+      abandon: vi.fn(),
       onTracks: vi.fn(() => () => {}),
       setMicEnabled: vi.fn(),
       setCamEnabled: vi.fn(),
@@ -90,6 +92,7 @@ vi.mock("./ui/HelpOverlay", () => ({ default: () => null }));
 vi.mock("./ui/SfxBridge", () => ({ default: () => null }));
 vi.mock("./ui/SpeakingBridge", () => ({ default: () => null }));
 vi.mock("./ui/RoomAccessLayer", () => ({ default: () => null }));
+vi.mock("./ui/RoomAdminPanel", () => ({ default: () => null }));
 vi.mock("./ui/ControlBar", () => ({ default: () => null }));
 vi.mock("./ui/InteractionHint", () => ({ default: () => null }));
 vi.mock("./ui/InteractableModal", () => ({ default: () => null }));
@@ -99,23 +102,32 @@ vi.mock("./ui/ChatToast", () => ({ default: () => null }));
 // The meeting overlay (lazy, motion + LiveKit components) is stubbed to a
 // props echo so the app-shell tests assert App's portal orchestration —
 // mount/unmount, reveal flag, backdrop, roster — not the visuals.
-vi.mock("./ui/MeetingOverlay", () => ({
-  default: (props: {
+// Every overlay mount records its Phase B callback (a fresh mount = a fresh
+// portal attempt; the real overlay's charge timer is mount-only).
+const overlayMounts = vi.hoisted(() => [] as (() => void)[]);
+vi.mock("./ui/MeetingOverlay", async () => {
+  const { useEffect } = await import("react");
+  const MeetingOverlayStub = (props: {
     revealed: boolean;
-    backdrop: string | null;
+    backdrop: HTMLCanvasElement | null;
     participants: { id: string }[];
     onBurstCovered: () => void;
-  }) => (
-    <div
-      data-testid="meeting-overlay"
-      data-revealed={String(props.revealed)}
-      data-backdrop={props.backdrop ?? ""}
-      data-count={props.participants.length}
-    >
-      <button onClick={props.onBurstCovered}>burst-covered</button>
-    </div>
-  ),
-}));
+  }) => {
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only, like the real charge timer
+    useEffect(() => void overlayMounts.push(props.onBurstCovered), []);
+    return (
+      <div
+        data-testid="meeting-overlay"
+        data-revealed={String(props.revealed)}
+        data-backdrop={props.backdrop?.id ?? ""}
+        data-count={props.participants.length}
+      >
+        <button onClick={props.onBurstCovered}>burst-covered</button>
+      </div>
+    );
+  };
+  return { default: MeetingOverlayStub };
+});
 
 import App from "./App";
 
@@ -296,6 +308,81 @@ describe("App shell", () => {
     await waitFor(() => expect(media.roomVideo.leave).toHaveBeenCalled());
   });
 
+  it("meeting media Retry runs on the media queue, after a pending stand's leave", async () => {
+    render(<App />);
+    await enterAndInit();
+    const order: string[] = [];
+    let finishJoin: () => void = () => {};
+    media.roomVideo.join.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishJoin = () => {
+            order.push("room-join");
+            resolve();
+          };
+        }),
+    );
+    media.roomVideo.leave.mockImplementationOnce(async () => void order.push("room-leave"));
+    media.roomVideo.retry.mockImplementationOnce(async () => void order.push("retry"));
+    const done = vi.fn();
+
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await waitFor(() => expect(media.roomVideo.join).toHaveBeenCalled());
+    // Stand and Retry while the seat join is in flight.
+    await emit(() => {
+      bus.emit("stood");
+      bus.emit("meeting-media-retry", { done });
+    });
+    // Retry must wait its turn: nothing runs while the seat join is in flight.
+    expect(media.roomVideo.retry).not.toHaveBeenCalled();
+    await act(async () => finishJoin());
+
+    await waitFor(() => expect(done).toHaveBeenCalled());
+    expect(order).toEqual(["room-join", "room-leave", "retry"]);
+  });
+
+  it("a stand cuts room media at once, even while a Retry is still connecting", async () => {
+    render(<App />);
+    await enterAndInit();
+    let finishRetry: () => void = () => {};
+    media.roomVideo.retry.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRetry = resolve;
+        }),
+    );
+    media.roomVideo.abandon.mockClear();
+    media.roomVideo.leave.mockClear();
+    await emit(() => bus.emit("meeting-media-retry"));
+    await waitFor(() => expect(media.roomVideo.retry).toHaveBeenCalled());
+
+    act(() => bus.emit("stood"));
+    // Synchronous: the in-flight Retry is invalidated before it can publish...
+    expect(media.roomVideo.abandon).toHaveBeenCalledTimes(1);
+    // ...while the ordered leave still waits its turn behind it.
+    expect(media.roomVideo.leave).not.toHaveBeenCalled();
+    await act(async () => finishRetry());
+    await waitFor(() => expect(media.roomVideo.leave).toHaveBeenCalledTimes(1));
+  });
+
+  it("a stand while the seat job still waits on world audio never joins the room", async () => {
+    render(<App />);
+    await enterAndInit();
+    const gate = deferred();
+    media.worldAudio.stop.mockImplementationOnce(() => gate.promise);
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await waitFor(() => expect(media.worldAudio.stop).toHaveBeenCalledTimes(1));
+
+    act(() => bus.emit("stood"));
+    gate.resolve();
+    await waitFor(() => expect(media.roomVideo.leave).toHaveBeenCalledTimes(1));
+    expect(media.roomVideo.join).not.toHaveBeenCalled();
+
+    // A later sit is a fresh intent and joins as usual.
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await waitFor(() => expect(media.roomVideo.join).toHaveBeenCalledWith("D"));
+  });
+
   it("leaving a room leaves room video then restarts world audio", async () => {
     render(<App />);
     await enterAndInit();
@@ -405,6 +492,24 @@ describe("App shell", () => {
     expect(screen.queryByTestId("meeting-overlay")).toBeNull();
   });
 
+  it("clears the meeting countdown when the player leaves the room before it resolves", async () => {
+    render(<App />);
+    await enterAndInit();
+    await emit(() =>
+      netMock.net.emit("meeting-countdown", {
+        roomId: "D",
+        durationMs: 3000,
+        participants: [
+          { id: SELF, name: "me" },
+          { id: "p2", name: "bob" },
+        ],
+      })
+    );
+    expect(await screen.findByTestId("meeting-countdown")).toBeTruthy();
+    await emit(() => bus.emit("room-left", { roomId: "D" }));
+    expect(screen.queryByTestId("meeting-countdown")).toBeNull();
+  });
+
   it("portals in on meeting-started: portal-enter fires, overlay mounts, reveal waits for A then B", async () => {
     render(<App />);
     await enterAndInit();
@@ -426,8 +531,11 @@ describe("App shell", () => {
     expect(overlay.getAttribute("data-count")).toBe("2");
     await waitFor(() => expect(busEvents).toContain("portal-enter"));
 
-    // Phase A finishes first (A-before-B ordering): still not revealed.
-    await emit(() => bus.emit("portal-phase-a-done", { image: "data:image/png;base64,x" }));
+    // Phase A finishes first (A-before-B ordering): still not revealed. Its
+    // frame is a canvas copy, handed through untouched.
+    const peak = document.createElement("canvas");
+    peak.id = "peak-frame";
+    await emit(() => bus.emit("portal-phase-a-done", { image: peak }));
     expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("false");
     expect(busEvents).not.toContain("grid-visible");
 
@@ -436,9 +544,7 @@ describe("App shell", () => {
     await waitFor(() =>
       expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("true")
     );
-    expect(screen.getByTestId("meeting-overlay").getAttribute("data-backdrop")).toBe(
-      "data:image/png;base64,x"
-    );
+    expect(screen.getByTestId("meeting-overlay").getAttribute("data-backdrop")).toBe("peak-frame");
     expect(busEvents).toContain("grid-visible");
     offEnter();
     offVisible();
@@ -498,6 +604,93 @@ describe("App shell", () => {
     offExit();
   });
 
+  it("Leave is instant: our own stand unmounts the overlay and wakes the world in the same frame", async () => {
+    render(<App />);
+    await enterAndInit();
+    const busEvents: string[] = [];
+    const offExit = bus.on("portal-exit", () => busEvents.push("portal-exit"));
+    const offHidden = bus.on("meeting-grid-hidden", () => busEvents.push("grid-hidden"));
+    await emit(() =>
+      netMock.net.emit("meeting-started", {
+        roomId: "D",
+        participants: [
+          { id: SELF, name: "me" },
+          { id: "p2", name: "bob" },
+        ],
+      })
+    );
+    await screen.findByTestId("meeting-overlay");
+    await emit(() => bus.emit("portal-phase-a-done", { image: null }));
+    fireEvent.click(screen.getByText("burst-covered"));
+    await waitFor(() =>
+      expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("true")
+    );
+
+    // The LiveKit disconnect hangs (a slow network): the leave must not care.
+    const slowLeave = deferred();
+    media.roomVideo.leave.mockImplementationOnce(() => slowLeave.promise);
+
+    // Leave → WorldScene stands → "stood". No server echo yet, no timers
+    // advanced, no microtasks flushed: one synchronous React commit.
+    act(() => {
+      bus.emit("stood");
+    });
+    expect(screen.queryByTestId("meeting-overlay")).toBeNull();
+    expect(busEvents).toEqual(["grid-hidden", "portal-exit"]);
+    // The media leave still runs (queued, not gating anything).
+    await waitFor(() => expect(media.roomVideo.leave).toHaveBeenCalled());
+    expect(busEvents).toEqual(["grid-hidden", "portal-exit"]);
+
+    // The server's participant-left echo lands later on an idle handoff: inert.
+    await emit(() =>
+      netMock.net.emit("meeting-participant-left", { roomId: "D", playerId: SELF })
+    );
+    expect(busEvents).toEqual(["grid-hidden", "portal-exit"]);
+    expect(screen.queryByTestId("meeting-overlay")).toBeNull();
+    slowLeave.resolve();
+    offExit();
+    offHidden();
+  });
+
+  it("standing mid-entry cancels the cinematic and exits at once", async () => {
+    render(<App />);
+    await enterAndInit();
+    const busEvents: string[] = [];
+    const offEnter = bus.on("portal-enter", () => busEvents.push("portal-enter"));
+    const offExit = bus.on("portal-exit", () => busEvents.push("portal-exit"));
+    await emit(() =>
+      netMock.net.emit("meeting-started", {
+        roomId: "D",
+        participants: [
+          { id: SELF, name: "me" },
+          { id: "p2", name: "bob" },
+        ],
+      })
+    );
+    await waitFor(() => expect(busEvents).toEqual(["portal-enter"]));
+    act(() => {
+      bus.emit("stood");
+    });
+    expect(screen.queryByTestId("meeting-overlay")).toBeNull();
+    expect(busEvents).toEqual(["portal-enter", "portal-exit"]);
+    // The held Phase A op was released: later queue work still runs.
+    media.stageVideo.goLive.mockClear();
+    await emit(() => bus.emit("stage-on-air"));
+    await waitFor(() => expect(media.stageVideo.goLive).toHaveBeenCalled());
+    offEnter();
+    offExit();
+  });
+
+  it("a stand outside a meeting never fires portal-exit", async () => {
+    render(<App />);
+    await enterAndInit();
+    const exit = vi.fn();
+    const offExit = bus.on("portal-exit", exit);
+    await emit(() => bus.emit("stood"));
+    expect(exit).not.toHaveBeenCalled();
+    offExit();
+  });
+
   it("holds the media queue for Phase A and cancels it when self leaves mid-cinematic (no late reveal)", async () => {
     render(<App />);
     await enterAndInit();
@@ -524,13 +717,13 @@ describe("App shell", () => {
     await emit(() => bus.emit("stage-on-air"));
     expect(media.stageVideo.goLive).not.toHaveBeenCalled();
 
-    // Self leaves mid-cinematic: cancellation settles the pending Phase A, the
-    // queue drains in order (portal-exit runs, then the stage op), and the
-    // overlay is gone.
-    await emit(() =>
-      netMock.net.emit("meeting-participant-left", { roomId: "D", playerId: SELF })
-    );
-    await waitFor(() => expect(busEvents).toContain("portal-exit"));
+    // Self leaves mid-cinematic: portal-exit fires at once (not queued), the
+    // cancellation settles the pending Phase A so the queue drains (the stage
+    // op runs), and the overlay is gone.
+    act(() => {
+      netMock.net.emit("meeting-participant-left", { roomId: "D", playerId: SELF });
+    });
+    expect(busEvents).toContain("portal-exit");
     await waitFor(() => expect(media.stageVideo.goLive).toHaveBeenCalled());
     expect(busEvents.indexOf("portal-enter")).toBeLessThan(busEvents.indexOf("portal-exit"));
     expect(screen.queryByTestId("meeting-overlay")).toBeNull();
@@ -538,7 +731,7 @@ describe("App shell", () => {
     // The abandoned cinematic completing late must be inert: no overlay
     // resurrection, no reveal. (Scene-side, the portal generation guard makes
     // the same late callback skip its snapshot/sleep entirely.)
-    await emit(() => bus.emit("portal-phase-a-done", { image: "data:late" }));
+    await emit(() => bus.emit("portal-phase-a-done", { image: document.createElement("canvas") }));
     expect(screen.queryByTestId("meeting-overlay")).toBeNull();
     expect(busEvents).not.toContain("grid-visible");
     offEnter();
@@ -577,19 +770,178 @@ describe("App shell", () => {
     await screen.findByTestId("meeting-overlay");
     expect(busEvents).not.toContain("portal-enter");
 
-    // Leave arrives before the entry op ran: portal-out enqueued behind it.
+    // Leave arrives before the entry op ran: the world wakes immediately —
+    // portal-exit no longer waits behind the held queue at all.
     await emit(() =>
       netMock.net.emit("meeting-participant-left", { roomId: "D", playerId: SELF })
     );
     expect(screen.queryByTestId("meeting-overlay")).toBeNull();
+    expect(busEvents).toEqual(["portal-exit"]);
 
     // Drain the queue: the entry op self-cancels (no portal-enter into a world
-    // we already left), and the exit op wakes the world. Old code stalled here.
+    // we already left). A sentinel op behind it proves the queue drained.
+    const drained = vi.fn();
+    await emit(() => bus.emit("meeting-media-retry", { done: drained }));
     gate.resolve();
-    await waitFor(() => expect(busEvents).toContain("portal-exit"));
-    expect(busEvents).not.toContain("portal-enter");
+    await waitFor(() => expect(drained).toHaveBeenCalled());
+    expect(busEvents).toEqual(["portal-exit"]);
     offEnter();
     offExit();
+  });
+
+  it("a re-sit before the canceled entry's queued op ran plays exactly one entry, for the new attempt", async () => {
+    render(<App />);
+    await enterAndInit();
+    const busEvents: string[] = [];
+    // At each portal-enter, how far the re-sit's media had got: the new
+    // attempt's cinematic must start only after the stand's leave and the
+    // re-sit's join ran, never as the stale attempt-1 op ahead of them. (The
+    // first sit's join never runs: the stand made its waiting seat job stale.)
+    const mediaAtEnter: { leaves: number; joins: number }[] = [];
+    const offEnter = bus.on("portal-enter", () => {
+      busEvents.push("portal-enter");
+      mediaAtEnter.push({
+        leaves: media.roomVideo.leave.mock.calls.length,
+        joins: media.roomVideo.join.mock.calls.length,
+      });
+    });
+    const offVisible = bus.on("meeting-grid-visible", () => busEvents.push("grid-visible"));
+    const roster = [
+      { id: SELF, name: "me" },
+      { id: "p2", name: "bob" },
+    ];
+    // Slow media holds the queue, so attempt 1's enter op stays queued.
+    const gate = deferred();
+    media.worldAudio.stop.mockImplementationOnce(() => gate.promise);
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await waitFor(() => expect(media.worldAudio.stop).toHaveBeenCalledTimes(1));
+    await emit(() => netMock.net.emit("meeting-started", { roomId: "D", participants: roster }));
+    await screen.findByTestId("meeting-overlay");
+
+    // Stand (cancels attempt 1 before its op ran), then sit straight back in.
+    await emit(() => bus.emit("stood"));
+    expect(screen.queryByTestId("meeting-overlay")).toBeNull();
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await emit(() =>
+      netMock.net.emit("meeting-participant-joined", {
+        roomId: "D",
+        participant: { id: SELF, name: "me" },
+        participants: roster,
+      }),
+    );
+    await screen.findByTestId("meeting-overlay");
+
+    // Drain: attempt 1's op must skip; only attempt 2 plays its Phase A.
+    gate.resolve();
+    await waitFor(() => expect(busEvents).toContain("portal-enter"));
+    expect(busEvents).toEqual(["portal-enter"]);
+    expect(mediaAtEnter).toEqual([{ leaves: 1, joins: 1 }]);
+
+    // Attempt 2 completes normally and releases the queue behind it.
+    await emit(() => bus.emit("portal-phase-a-done", { image: null }));
+    fireEvent.click(screen.getByText("burst-covered"));
+    await waitFor(() =>
+      expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("true"),
+    );
+    const drained = vi.fn();
+    await emit(() => bus.emit("meeting-media-retry", { done: drained }));
+    await waitFor(() => expect(drained).toHaveBeenCalled());
+    expect(busEvents).toEqual(["portal-enter", "grid-visible"]);
+    offEnter();
+    offVisible();
+  });
+
+  it("a Phase A completion with no entry op holding the queue reveals nothing", async () => {
+    render(<App />);
+    await enterAndInit();
+    const visible = vi.fn();
+    const offVisible = bus.on("meeting-grid-visible", visible);
+    const gate = deferred();
+    media.worldAudio.stop.mockImplementationOnce(() => gate.promise);
+    await emit(() => netMock.net.emit("seat-update", { roomId: "D", playerId: SELF }));
+    await emit(() =>
+      netMock.net.emit("meeting-started", {
+        roomId: "D",
+        participants: [
+          { id: SELF, name: "me" },
+          { id: "p2", name: "bob" },
+        ],
+      }),
+    );
+    await screen.findByTestId("meeting-overlay");
+    // The entry op is still queued: a stray completion plus Phase B is not a reveal.
+    await emit(() => bus.emit("portal-phase-a-done", { image: null }));
+    fireEvent.click(screen.getByText("burst-covered"));
+    expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("false");
+    expect(visible).not.toHaveBeenCalled();
+    gate.resolve();
+    offVisible();
+  });
+
+  it("re-sitting during portal-out mounts a fresh overlay that charges again", async () => {
+    render(<App />);
+    await enterAndInit();
+    const roster = [
+      { id: SELF, name: "me" },
+      { id: "p2", name: "bob" },
+    ];
+    await emit(() => netMock.net.emit("meeting-started", { roomId: "D", participants: roster }));
+    await screen.findByTestId("meeting-overlay");
+    await emit(() => bus.emit("portal-phase-a-done", { image: null }));
+    fireEvent.click(screen.getByText("burst-covered"));
+    await waitFor(() =>
+      expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("true")
+    );
+    overlayMounts.length = 0;
+    const firstBurst = vi.fn();
+    const offEnter = bus.on("portal-enter", firstBurst);
+
+    // Leave and sit straight back down in the same tick.
+    await emit(() => {
+      netMock.net.emit("meeting-participant-left", { roomId: "D", playerId: SELF });
+      netMock.net.emit("meeting-participant-joined", {
+        roomId: "D",
+        participant: { id: SELF, name: "me" },
+        participants: roster,
+      });
+    });
+    // A NEW overlay mounted (its mount-only charge runs again).
+    await waitFor(() => expect(overlayMounts).toHaveLength(1));
+    await waitFor(() => expect(firstBurst).toHaveBeenCalled());
+    expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("false");
+    offEnter();
+  });
+
+  it("ignores a Phase B burst from an earlier portal attempt", async () => {
+    render(<App />);
+    await enterAndInit();
+    const roster = [
+      { id: SELF, name: "me" },
+      { id: "p2", name: "bob" },
+    ];
+    overlayMounts.length = 0;
+    await emit(() => netMock.net.emit("meeting-started", { roomId: "D", participants: roster }));
+    await screen.findByTestId("meeting-overlay");
+    const staleBurst = overlayMounts[0];
+    if (!staleBurst) throw new Error("first overlay never mounted");
+    // Leave mid-entry, then rejoin: attempt 2.
+    await emit(() => {
+      netMock.net.emit("meeting-participant-left", { roomId: "D", playerId: SELF });
+      netMock.net.emit("meeting-participant-joined", {
+        roomId: "D",
+        participant: { id: SELF, name: "me" },
+        participants: roster,
+      });
+    });
+    await waitFor(() => expect(overlayMounts).toHaveLength(2));
+    await emit(() => bus.emit("portal-phase-a-done", { image: null }));
+    // The first overlay's late burst must not reveal attempt 2.
+    await act(async () => staleBurst());
+    expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("false");
+    fireEvent.click(screen.getByText("burst-covered"));
+    await waitFor(() =>
+      expect(screen.getByTestId("meeting-overlay").getAttribute("data-revealed")).toBe("true")
+    );
   });
 
   it("a latecomer portals in on their own participant-joined", async () => {

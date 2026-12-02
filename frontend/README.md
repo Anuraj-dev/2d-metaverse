@@ -146,6 +146,13 @@ into the modules).
 | `game/audioZones.ts` | room rects → audio zones; (my zone, their zone, distance) → volume |
 | `game/interactables.ts` | Tiled objects → interactable defs + hit test |
 | `game/meetingUi.ts` | server meeting-lifecycle events → client meeting state + portal-in/out actions |
+| `game/labelLayout.ts` | stacks overlapping world nameplates (front-most keeps its spot) |
+| `game/tabAttention.ts` | hidden-tab alert backlog → tab title (most urgent first) + which kinds notify |
+| `game/meetingReadiness.ts` | who a seated room is waiting for (explains the server's all-seated rule) |
+| `game/portalReveal.ts` | portal geometry/timing: cover radius, origin clamp, charge/open/close durations, sparks |
+| `game/doorPlate.ts` | live door plate content (number, occupancy, knock/open/full/meeting) + placement |
+| `game/meetingSignals.ts` | raised-hand queue, reaction bursts, speaker-view spotlight, "X is speaking" line |
+| `game/meetingRoster.ts` | meeting roster diffs (join/leave copy), People-panel order, per-player tile tint, avatar scale |
 | `game/portalHandoff.ts` | Phase A/B portal handoff (reveal exactly once, either completion order) |
 | `game/portalCinematic.ts` | Phase A generation guard + effect-injected sequence driver (`runPortalCinematic`): which async cinematic callbacks may still capture/finish/sleep, and the zoom→capture→finish wiring |
 | `media/mediaLogic.ts` | room-name builders, track attach/surface/detach routing, zone-aware proximity-volume map |
@@ -537,11 +544,107 @@ line out **per-participant socket** (never the room channel), so an unseated
 occupant sharing the room zone can't eavesdrop; the client only supplies `text`
 (no roomId to spoof) via `net.meetingChat`, and the sender's own line echoes back
 on the same path. The pure reducer just appends relayed lines (stamping a stable
-key + own-message flag) and caps history; the transcript is **ephemeral** — App
-clears it whenever it isn't in a meeting, so nothing bleeds between meetings (a
+key + own-message flag) and caps history; the transcript is **ephemeral** — the
+overlay owns it for the meeting's lifetime, so nothing bleeds between meetings (a
 latecomer gets no backlog). Length reuses `LIMITS.chatTextMax`; the server
 rate-limits per player (`RATE_LIMITS.meetingChat*`). Wire shapes live in
 `@metaverse/shared` (`meetingChatSchema` / `meetingChatMessageSchema`).
+
+**Meeting room surface** (pixel-paper, matches the in-world HUD — see
+`docs/DESIGN.md` → _Meeting room_): one paper top bar (room name, live dot +
+elapsed timer, participant face stack, the admin chip + door switch, People /
+Chat toggles with badges, Leave); framed tiles on a stable per-player tinted
+"floor" (`game/meetingRoster.tileTint`) with integer-scaled pixel avatars
+(`avatarScaleFor`), paper nameplates (you / admin star / mic-off / talking
+bars), a hover "Spotlight / Pin" affordance and a mirrored self camera. The
+grid shape is picked by `game/meetingLayout.bestGridDims` — the rows×columns
+with the largest tiles for the container, so phones stack and desktops go side
+by side. A side panel holds **Chat** (grouped runs, your lines on the right,
+join/leave system lines) and **People** (you, admin, everyone; the admin also
+gets the door switch + approve/deny there). Join/leave diffs come from the pure
+`rosterChanges`/`rosterChangeText`; a solo hint explains how others join.
+
+**Room → meeting portal choreography** (`MeetingOverlay` `PortalRing` + pure
+`game/portalReveal.ts`): Phaser punches the camera into the table; the
+cyan → violet → magenta gradient ring **charges** at your seat (spinning
+dashed rings, a swirling violet surface, sparks spiralling in, the room dimming
+around it) and reports Phase B ready after `PORTAL_CHARGE_MS`. The frozen
+frame is shown SHARP around the portal the instant Phase A captures it (the
+scene sleeps right after — this is what keeps the canvas from blanking). On
+reveal the portal **opens**: a clip-path circle onto the meeting grows from the
+seat to `portalCoverRadius` with the ring riding its edge (one radius motion
+value drives both; strokes are non-scaling), tiles fly out from where each
+person sat, the top bar and side panel spring in. On Leave, `usePresence`
+keeps the overlay mounted while the portal **closes** back down to screen
+centre (where the waking camera puts you) as `WorldScene.portalOut` pulls the
+camera back out — the clip is written straight to the DOM because an exiting
+motion subtree stops applying style updates. Sounds are the established
+cues: `portal_in` on portal-enter, `meeting_join` as the portal opens,
+`portal_out` + `meeting_leave` on the way out. Reduced motion: no ring, the
+portal is simply open/closed. The meeting chunk is preloaded on sit/countdown.
+
+**Devices, media health, tab alerts.** `media/devicePrefs.ts` (leaf, localStorage)
+holds the chosen mic/camera/speaker; `livekit.ts` builds every Room with those ids
+(`roomOptions`) and pushes later changes into live rooms via `switchActiveDevice`.
+`ui/DeviceCheck.tsx` (lazy, opened through `ui/DeviceCheckHost` on the
+`open-device-check` bus event from Settings or the meeting countdown) lists
+devices (pure `media/deviceChoice.ts`), shows a live mic level, an opt-in camera
+preview and a speaker test; it never prompts for permission on its own. The
+countdown card doubles as a pre-join check (mic/camera toggles). `RoomVideo`
+reports `idle → connecting → connected / reconnecting / failed` with `retry()`;
+the meeting shows it via the pure `media/mediaStatus.meetingMediaBadge`
+(nothing when healthy, Retry when it gave up). Background-tab alerts have one
+owner, `ui/tabAttention.ts` (pure title/priority rules in
+`game/tabAttention.ts`): chat, whispers, knocks on your room, raised hands and
+your meeting starting share one counter and the most urgent wins the tab
+title; desktop notifications only with permission granted in Settings.
+
+**"Why hasn't it started?"** (`ui/MeetingReadiness.tsx` + pure
+`game/meetingReadiness.ts`): while you're seated with no meeting running, the
+top stack names who the room is waiting for ("2 of 3 seated · waiting for
+Diego to sit") from broadcast positions (zone) + `seat-update`s. It explains
+the server rule; it never decides it.
+
+**Door plates + map numbers** (pure `game/doorPlate.ts`): every private-room
+door gets a live floor plate (number badge + "Empty · 12 seats" / "Knock ·
+3/8" / "Open" / "Full" / "Meeting · 5/5") from seat capacity, the server
+`presence-snapshot` and `room-open-state`. Painted at ground-sign depth BESIDE
+north-wall doors (the door sprite rises above the opening) and under
+south-wall ones — never on a doorway, never over an avatar. The campus map
+numbers each room (`roomBadges`) and hostel plaques sit outside their rooms
+(`placedAreaLabels`, also used by the minimap).
+
+**Hands, reactions, who's talking** (pure `game/meetingSignals.ts`): `meeting-signal`
+(`{kind:"reaction", reaction}` from the fixed `MEETING_REACTIONS` id set, or
+`{kind:"hand", raised}`) is a stateless server relay with the same gate as meeting
+chat (`meeting-manager.signal`: live participants only, per-socket, block-filtered,
+rate-limited `RATE_LIMITS.meetingSignal*`). The client folds relays into a
+raise-order hand queue + short-lived reaction bursts (tile float-up + a corner
+stream with the sender's name); hands of leavers are pruned at read time, and
+latecomers don't see earlier hands (documented caveat). Speaking is shown at
+every level from `speakingState` (muted/blocked filtered, `ui/useSpeakingIds`):
+a green outer frame + pulse on the tile, "X is speaking" in the top bar, a ring
+on the face stack, bars in People — and in the world a pulsing foot ring plus a
+paper sound-bar badge above the nameplate. **Speaker view** (`L`) spotlights the
+talker with Meet-style stickiness (`nextSpotlight`; your own voice never steals
+it; a pin or screen share still wins via `resolveFocusKey`'s `speakerKey`).
+Shortcuts while not typing: `H` hand, `R` reactions (`1`–`5` pick), `L` layout,
+`C` chat, `P` people. A raised hand by someone else plays the notify-class
+`meeting-hand-raised` cue; reactions are silent.
+
+**Room admin docking (no overlap)**: room-admin state lives in one ref-counted
+external store (`ui/roomAdminStore.ts`) held live by the in-world
+`RoomAdminPanel` (App's top-centre HUD stack, with the room toast and the
+meeting countdown — one column, never overlapping). While the meeting grid is
+up the world card steps aside and the overlay renders the same state docked in
+its top bar / People panel; pending knocks surface as toasts over the grid
+until People is open. Shared approve/deny rows + the door switch:
+`ui/KnockRequests.tsx`.
+
+**Dev sandbox**: the mock net plays a meeting when you sit in a room seat
+(countdown → start → a latecomer → a chat line), and App's media sequencer runs
+with no-op transports in mock mode, so the whole portal + meeting surface is
+reachable with `npm run dev` (no backend, no LiveKit).
 
 **Resource policy**: the captured frame — blurred + darkened — IS the world
 for the meeting's duration; the Phaser scene is asleep (no render loop), so an
