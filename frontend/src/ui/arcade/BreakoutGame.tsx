@@ -6,6 +6,7 @@ import {
   BREAKOUT_WIDTH,
   breakoutTick,
   initBreakout,
+  isFreshBreakout,
   type BreakoutEvent,
   type BreakoutInput,
   type BreakoutState,
@@ -102,7 +103,7 @@ export default function BreakoutGame({
         canvas.width = nextW;
         canvas.height = nextH;
       }
-      if (stateRef.current.height !== BREAKOUT_HEIGHT && stateRef.current.phase === "ready") {
+      if (stateRef.current.height !== BREAKOUT_HEIGHT && isFreshBreakout(stateRef.current)) {
         stateRef.current = initBreakout(seed);
       }
       draw();
@@ -117,7 +118,7 @@ export default function BreakoutGame({
       canvas.height = pxH;
     }
     const worldH = portraitCourtHeight(boxW, boxH);
-    if (stateRef.current.height !== worldH && stateRef.current.phase === "ready") {
+    if (stateRef.current.height !== worldH && isFreshBreakout(stateRef.current)) {
       stateRef.current = initBreakout(seed, worldH);
     }
     draw();

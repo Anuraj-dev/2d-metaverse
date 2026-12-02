@@ -8,6 +8,7 @@ import {
   BREAKOUT_WIDTH,
   breakoutTick,
   initBreakout,
+  isFreshBreakout,
   type BreakoutInput,
   type BreakoutState,
 } from "./breakout";
@@ -183,5 +184,29 @@ describe("determinism", () => {
 
   it("different seeds diverge", () => {
     expect(run(555).rngSeed).not.toBe(run(777).rngSeed);
+  });
+});
+
+describe("isFreshBreakout", () => {
+  const fresh = initBreakout(1);
+  it.each<[string, BreakoutState, boolean]>([
+    ["a new run", fresh, true],
+    ["a new portrait run", initBreakout(1, BREAKOUT_HEIGHT + 120), true],
+    ["the ball in play", { ...fresh, phase: "play" }, false],
+    ["parked after a lost ball", { ...fresh, lives: BREAKOUT_LIVES - 1 }, false],
+    ["parked with points scored", { ...fresh, score: 20 }, false],
+    ["parked on a later level", { ...fresh, level: 2 }, false],
+    ["game over", { ...fresh, phase: "over", lives: 0 }, false],
+  ])("%s → %s", (_label, state, expected) => {
+    expect(isFreshBreakout(state)).toBe(expected);
+  });
+
+  it("is false once a ball is lost after the serve", () => {
+    const lost = breakoutTick(
+      { ...fresh, phase: "play", ballY: BREAKOUT_HEIGHT + 20, ballVx: 0, ballVy: 200 },
+      HOLD,
+    ).state;
+    expect(lost.phase).toBe("ready");
+    expect(isFreshBreakout(lost)).toBe(false);
   });
 });

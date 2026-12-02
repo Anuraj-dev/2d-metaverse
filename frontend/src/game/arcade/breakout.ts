@@ -214,6 +214,20 @@ export function initBreakout(seed: number, height = BREAKOUT_HEIGHT): BreakoutSt
   };
 }
 
+/**
+ * True only before the first serve of a run. A lost ball also parks in
+ * `ready`, so `phase` alone cannot tell a new run from one in progress; the
+ * renderer may rebuild the court for a new size only when this holds.
+ */
+export function isFreshBreakout(state: BreakoutState): boolean {
+  return (
+    state.phase === "ready" &&
+    state.level === 1 &&
+    state.lives === BREAKOUT_LIVES &&
+    state.score === 0
+  );
+}
+
 function steerPaddle(state: BreakoutState, input: BreakoutInput, dt: number): number {
   const half = state.paddleW / 2;
   const minX = WALL_PAD + half;
