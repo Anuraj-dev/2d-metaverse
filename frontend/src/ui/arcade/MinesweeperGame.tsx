@@ -178,7 +178,12 @@ export default function MinesweeperGame({
         aria-label="Minesweeper board"
         aria-rowcount={state.rows}
         aria-colcount={state.cols}
-        style={{ gridTemplateColumns: `repeat(${state.cols}, minmax(0, 1fr))` }}
+        style={{
+          gridTemplateColumns: `repeat(${state.cols}, minmax(0, 1fr))`,
+          // Explicit rows: implicit auto rows size to content, so the numbered rows
+          // grew taller than the hidden ones inside the square board.
+          gridTemplateRows: `repeat(${state.rows}, minmax(0, 1fr))`,
+        }}
       >
         {state.cells.map((cell, i) => {
           const pressed = cell.mark !== "hidden";
