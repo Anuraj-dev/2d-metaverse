@@ -171,68 +171,70 @@ export default function MinesweeperGame({
         </div>
       </div>
 
-      <div
-        ref={boardRef}
-        className="arcade-mines-board"
-        role="grid"
-        aria-label="Minesweeper board"
-        aria-rowcount={state.rows}
-        aria-colcount={state.cols}
-        style={{
-          gridTemplateColumns: `repeat(${state.cols}, minmax(0, 1fr))`,
-          // Explicit rows: implicit auto rows size to content, so the numbered rows
-          // grew taller than the hidden ones inside the square board.
-          gridTemplateRows: `repeat(${state.rows}, minmax(0, 1fr))`,
-        }}
-      >
-        {state.cells.map((cell, i) => {
-          const pressed = cell.mark !== "hidden";
-          const classes = [
-            "arcade-mines-cell",
-            `is-${cell.mark}`,
-            cell.mark === "revealed" && cell.mine ? "is-mine" : "",
-            i === state.boomIndex ? "is-boom" : "",
-            i === state.cursor ? "is-cursor" : "",
-            cell.mark === "revealed" && !cell.mine && cell.adjacent > 0 ? `is-n${cell.adjacent}` : "",
-          ]
-            .filter(Boolean)
-            .join(" ");
-          return (
-            <button
-              key={i}
-              type="button"
-              role="gridcell"
-              data-idx={i}
-              className={classes}
-              tabIndex={i === state.cursor ? 0 : -1}
-              aria-label={cellLabel(state, i)}
-              aria-pressed={pressed}
-              aria-current={i === state.cursor ? "true" : undefined}
-              disabled={over}
-              onClick={(e) => {
-                if (e.shiftKey) dispatch((s) => minesChord(s, i));
-                else dispatch((s) => minesReveal(s, i));
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                dispatch((s) => minesFlag(s, i));
-              }}
-              onAuxClick={(e) => {
-                if (e.button !== 1) return;
-                e.preventDefault();
-                dispatch((s) => minesChord(s, i));
-              }}
-            >
-              {cell.mark === "flag" ? (
-                <span aria-hidden="true">F</span>
-              ) : cell.mark === "revealed" && cell.mine ? (
-                <span aria-hidden="true">*</span>
-              ) : cell.mark === "revealed" && cell.adjacent > 0 ? (
-                cell.adjacent
-              ) : null}
-            </button>
-          );
-        })}
+      <div className="arcade-mines-fit">
+        <div
+          ref={boardRef}
+          className="arcade-mines-board"
+          role="grid"
+          aria-label="Minesweeper board"
+          aria-rowcount={state.rows}
+          aria-colcount={state.cols}
+          style={{
+            gridTemplateColumns: `repeat(${state.cols}, minmax(0, 1fr))`,
+            // Explicit rows: implicit auto rows size to content, so the numbered rows
+            // grew taller than the hidden ones inside the square board.
+            gridTemplateRows: `repeat(${state.rows}, minmax(0, 1fr))`,
+          }}
+        >
+          {state.cells.map((cell, i) => {
+            const pressed = cell.mark !== "hidden";
+            const classes = [
+              "arcade-mines-cell",
+              `is-${cell.mark}`,
+              cell.mark === "revealed" && cell.mine ? "is-mine" : "",
+              i === state.boomIndex ? "is-boom" : "",
+              i === state.cursor ? "is-cursor" : "",
+              cell.mark === "revealed" && !cell.mine && cell.adjacent > 0 ? `is-n${cell.adjacent}` : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+            return (
+              <button
+                key={i}
+                type="button"
+                role="gridcell"
+                data-idx={i}
+                className={classes}
+                tabIndex={i === state.cursor ? 0 : -1}
+                aria-label={cellLabel(state, i)}
+                aria-pressed={pressed}
+                aria-current={i === state.cursor ? "true" : undefined}
+                disabled={over}
+                onClick={(e) => {
+                  if (e.shiftKey) dispatch((s) => minesChord(s, i));
+                  else dispatch((s) => minesReveal(s, i));
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  dispatch((s) => minesFlag(s, i));
+                }}
+                onAuxClick={(e) => {
+                  if (e.button !== 1) return;
+                  e.preventDefault();
+                  dispatch((s) => minesChord(s, i));
+                }}
+              >
+                {cell.mark === "flag" ? (
+                  <span aria-hidden="true">F</span>
+                ) : cell.mark === "revealed" && cell.mine ? (
+                  <span aria-hidden="true">*</span>
+                ) : cell.mark === "revealed" && cell.adjacent > 0 ? (
+                  cell.adjacent
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <p className="arcade-mines-help">
